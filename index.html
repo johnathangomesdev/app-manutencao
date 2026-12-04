@@ -118,6 +118,29 @@
                 <div class="card chart"><canvas id="tipoFalha" aria-label="Tipos de falha" role="img"></canvas></div>
                 <div class="card chart"><canvas id="setor" aria-label="Manutenções por setor" role="img"></canvas></div>
                 <div class="card chart"><canvas id="corretivaEquipamento" aria-label="Corretivas por equipamento" role="img"></canvas></div>
+
+                <!-- Tempo de parada: comparação entre os meses -->
+                <div class="card chart chart-parada">
+                    <div class="chart-head">
+                        <div>
+                            <h3>Tempo médio de parada por mês</h3>
+                            <small id="paradaSub">Comparação entre os meses</small>
+                            <div class="mini-legend">
+                                <span><i class="dot dot-down"></i>Caiu em relação ao mês anterior</span>
+                                <span><i class="dot dot-up"></i>Subiu</span>
+                                <span><i class="dot dot-none"></i>Sem mês anterior</span>
+                                <span><i class="dash"></i>Média do ano</span>
+                            </div>
+                        </div>
+                        <div class="trend">
+                            <span class="trend-label" id="paradaRef">—</span>
+                            <b id="paradaValor">—</b>
+                            <span class="trend-var" id="paradaVar"></span>
+                            <small id="paradaTendencia"></small>
+                        </div>
+                    </div>
+                    <div class="chart-body"><canvas id="paradaMensal" aria-label="Tempo médio de parada por mês" role="img"></canvas></div>
+                </div>
             </div>
         </div>
     </section>

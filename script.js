@@ -915,6 +915,7 @@ function processarDashboard(lista, tipo) {
     $("pendentes").textContent = pendentes;
     $("tempoResposta").textContent = formatarDuracao(comDuracao ? Math.round(totalMin / comDuracao) : 0);
     atualizarMeta(lista, tipo, concluidas);
+    const parada = atualizarResumoParada(tipo);
 
     if (!window.Chart) {
         toast("Os gráficos não carregaram (sem internet?). Os números continuam corretos.", "erro");
@@ -925,8 +926,153 @@ function processarDashboard(lista, tipo) {
         criarRosca("tipoIntervencao", tipos, "Tipos de intervenção"),
         criarRosca("tipoFalha", falhas, "Tipos de falha"),
         criarBarras("setor", setores, "Manutenções por setor"),
-        criarBarras("corretivaEquipamento", corretivas, "Corretivas por equipamento (top 10)", { horizontal: true, top: 10 })
+        criarBarras("corretivaEquipamento", corretivas, "Corretivas por equipamento (top 10)", { horizontal: true, top: 10 }),
+        criarGraficoParada(parada)
     );
+}
+
+/* ---------- Tempo de parada: comparação entre os meses ---------- */
+
+// Média, total e quantidade de paradas (manutenções concluídas com início e conclusão) de um mês.
+function paradaDoMes(ano, mes) {
+    let total = 0, n = 0;
+    dados.forEach(r => {
+        if (!estaConcluida(r)) return;
+        const d = excelDateToJSDate(getData(r));
+        if (!d || d.getFullYear() !== ano || d.getMonth() !== mes) return;
+        const m = duracaoMin(r);
+        if (m === null) return;
+        total += m;
+        n++;
+    });
+    return { ano, mes, n, total, media: n ? Math.round(total / n) : null };
+}
+
+// Mês anterior com dados (pula meses sem paradas, inclusive na virada do ano).
+function mesAnteriorComDados(ano, mes) {
+    for (let i = 1; i <= 24; i++) {
+        const d = new Date(ano, mes - i, 1);
+        const p = paradaDoMes(d.getFullYear(), d.getMonth());
+        if (p.n) return p;
+    }
+    return null;
+}
+
+const nomeMes = p => `${MESES[p.mes]}/${p.ano}`;
+
+function variacao(atual, anterior) {
+    if (!atual || !anterior || !anterior.media) return null;
+    return Math.round((atual.media - anterior.media) / anterior.media * 100);
+}
+
+function atualizarResumoParada(tipo) {
+    const ano = Number($("anoFiltro").value);
+    const meses = MESES.map((_, m) => paradaDoMes(ano, m));
+    const comDados = meses.filter(p => p.n);
+
+    // Mês de referência: o selecionado (Mês/Dia) ou o último do ano com paradas (Ano).
+    let ref = tipo === "ano" ? comDados[comDados.length - 1] : meses[Number($("mesFiltro").value)];
+    if (ref && !ref.n) ref = null;
+    const anterior = ref ? mesAnteriorComDados(ref.ano, ref.mes) : null;
+    const v = variacao(ref, anterior);
+
+    $("paradaSub").textContent = `Comparação entre os meses de ${ano}`;
+    $("paradaRef").textContent = ref ? `Média em ${nomeMes(ref)}` : "Sem paradas registradas";
+    $("paradaValor").textContent = ref ? formatarDuracao(ref.media) : "—";
+
+    const elVar = $("paradaVar");
+    if (v === null) {
+        elVar.textContent = ref ? "Sem mês anterior para comparar" : "";
+        elVar.className = "trend-var flat";
+    } else if (v === 0) {
+        elVar.textContent = `= igual a ${nomeMes(anterior)}`;
+        elVar.className = "trend-var flat";
+    } else {
+        elVar.textContent = `${v < 0 ? "▼" : "▲"} ${Math.abs(v)}% vs ${nomeMes(anterior)}`;
+        elVar.className = `trend-var ${v < 0 ? "down" : "up"}`;
+    }
+    elVar.hidden = !elVar.textContent;
+
+    // Tendência do ano: reta de mínimos quadrados sobre as médias mensais.
+    let tendencia = "";
+    if (comDados.length >= 3) {
+        const xs = comDados.map(p => p.mes), ys = comDados.map(p => p.media);
+        const mx = xs.reduce((a, b) => a + b, 0) / xs.length, my = ys.reduce((a, b) => a + b, 0) / ys.length;
+        const inclinacao = xs.reduce((s, x, i) => s + (x - mx) * (ys[i] - my), 0) / xs.reduce((s, x) => s + (x - mx) ** 2, 0);
+        const porMes = my ? inclinacao / my * 100 : 0;
+        tendencia = Math.abs(porMes) < 3 ? "Tendência no ano: estável"
+            : porMes < 0 ? `Tendência no ano: em queda (≈${Math.abs(Math.round(porMes))}% ao mês)`
+            : `Tendência no ano: em alta (≈${Math.round(porMes)}% ao mês)`;
+    }
+    $("paradaTendencia").textContent = tendencia;
+
+    return { ano, meses, ref, mediaAno: comDados.length ? Math.round(comDados.reduce((s, p) => s + p.total, 0) / comDados.reduce((s, p) => s + p.n, 0)) : null };
+}
+
+function criarGraficoParada({ ano, meses, ref, mediaAno }) {
+    const horas = m => m === null ? null : Math.round(m / 6) / 10;
+    // Cor de cada mês: verde se caiu em relação ao mês anterior com dados, vermelho se subiu.
+    const anteriores = meses.map(p => p.n ? mesAnteriorComDados(p.ano, p.mes) : null);
+    const cores = meses.map((p, i) => {
+        const v = variacao(p, anteriores[i]);
+        return v === null ? "#94a3b8" : v <= 0 ? "#10b981" : "#ef4444";
+    });
+
+    return new Chart($("paradaMensal"), {
+        type: "bar",
+        data: {
+            labels: MESES,
+            datasets: [
+                {
+                    type: "bar",
+                    label: "Média de parada",
+                    data: meses.map(p => horas(p.media)),
+                    backgroundColor: cores,
+                    borderColor: meses.map(p => p === ref ? "#1e293b" : "transparent"),
+                    borderWidth: 2,
+                    borderRadius: 4,
+                    maxBarThickness: 46
+                },
+                {
+                    type: "line",
+                    label: "Média do ano",
+                    data: meses.map(() => horas(mediaAno)),
+                    borderColor: "#64748b",
+                    borderWidth: 1.5,
+                    borderDash: [6, 4],
+                    pointRadius: 0,
+                    pointHitRadius: 0
+                }
+            ]
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: {
+                legend: { display: false },
+                tooltip: {
+                    filter: item => item.datasetIndex === 0,
+                    callbacks: {
+                        title: itens => `${MESES[itens[0].dataIndex]}/${ano}`,
+                        label: c => {
+                            const p = meses[c.dataIndex], ant = anteriores[c.dataIndex], v = variacao(p, ant);
+                            const linhas = [
+                                ` Média: ${formatarDuracao(p.media)} por parada`,
+                                ` ${p.n} ${p.n === 1 ? "parada" : "paradas"}, total ${formatarDuracao(p.total)}`
+                            ];
+                            if (v !== null) linhas.push(` ${v < 0 ? "▼" : v > 0 ? "▲" : "="} ${Math.abs(v)}% vs ${nomeMes(ant)}`);
+                            if (mediaAno !== null) linhas.push(` Média do ano: ${formatarDuracao(mediaAno)}`);
+                            return linhas;
+                        }
+                    }
+                }
+            },
+            scales: {
+                y: { ...eixoContagem(), ticks: { callback: v => `${v}h` } },
+                x: { grid: { display: false } }
+            }
+        }
+    });
 }
 
 function eixoContagem() {
