@@ -1,262 +1,165 @@
+"use strict";
+/* ============================================================
+   Manutenção ACWIN
+   Os dados ficam no navegador (localStorage) e entram/saem por Excel.
+   As chaves e os nomes das colunas são os mesmos das versões anteriores,
+   então o que já estava registrado continua funcionando.
+   ============================================================ */
 
-let charts = [];
-
-// Desativar animações dos gráficos para evitar movimento ao carregar/filtrar.
-if (window.Chart) {
-    Chart.defaults.animation = false;
-    Chart.defaults.color = "#748197";
-    Chart.defaults.font.family = 'Inter, "Segoe UI", Arial, sans-serif';
-    Chart.defaults.plugins.title.align = "start";
-    Chart.defaults.plugins.title.color = "#202630";
-    Chart.defaults.plugins.title.font = { size: 15, weight: "600" };
-}
-let paginaAnterior = "dashboard";
-let paginaAtual = "dashboard";
-let dadosOriginais = [];
-let selecionado = null;
-let itemSelecionado = null;
-let estoque = []
-let equipamentos = [];
-let equipamentoSelecionado = null;
-let modoEdicaoEquip = false;
-let setores = [
-    "Corte",
-    "Correr",
-    "Cravação",
-    "Vidro",
-    "Expedição",
-    "Logística",
-    "Bites",
-    "Manutenção",
-    "Outros"
-];
-
-let termoProcuraAtivo = "";
-let ordenacaoAtual = { coluna: null, direcao: "asc" };
-let ordenacaoEstoque = { coluna: null, direcao: "asc" };
-let ordenacaoEquipamentos = { coluna: null, direcao: "asc" };
+const $ = id => document.getElementById(id);
 
 const CHAVE_ULTIMO_EXCEL = "ultimo_excel_base64";
 const CHAVE_DADOS_LOCAL = "dashboard_manutencao_dados";
+const CHAVE_ESTOQUE = "estoque_dados";
+const CHAVE_EQUIPAMENTOS = "equipamentos";
+const CHAVE_META = "meta_percentual";
 
-document.querySelectorAll(".sidebar a").forEach(link => {
-    if (!link.title) link.title = link.textContent.trim();
-});
-atualizarIndicadorSidebar(paginaAtual);
+const SETORES_PADRAO = ["Corte", "Correr", "Cravação", "Vidro", "Expedição", "Logística", "Bites", "Manutenção", "Outros"];
+const MESES = ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"];
+const DIAS_SEMANA = ["dom", "seg", "ter", "qua", "qui", "sex", "sáb"];
+const AZUL = "#2563eb";
+const CORES = ["#2563eb", "#10b981", "#f59e0b", "#ef4444", "#8b5cf6", "#06b6d4", "#84cc16", "#94a3b8", "#ec4899", "#64748b"];
+const PAGINAS = ["dashboard", "manutencao", "estoque", "equipamentos"];
 
-document.getElementById('tipoVisualizacao').addEventListener('change', atualizarFiltrosDashboard);
-document.getElementById('anoFiltro').addEventListener('change', atualizarFiltrosDashboard);
-document.getElementById('mesFiltro').addEventListener('change', atualizarFiltrosDashboard);
-document.getElementById('diaFiltro').addEventListener('change', aplicarFiltrosDashboard);
-document.getElementById('percentualMeta').addEventListener('input', aplicarFiltrosDashboard);
+let dados = [];          // manutenções (linhas do Excel)
+let estoque = [];        // { nome, serie, equipamento, local, quantidade }
+let equipamentos = [];   // { nome, setor }
+let charts = [];
 
-window.addEventListener("load", async () => {
-    const dadosLocaisCarregados = carregarDadosGuardados();
-    carregarEstoque();
-    carregarEquipamentos();
+let abaManut = "pendentes";
+let selManut = null, selItem = null, selEquip = null;    // linha selecionada em cada tabela
+let editManut = null, editItem = null, editEquip = null; // registro aberto no formulário (null = novo)
+const ordem = {
+    pendentes: { col: "criacao", dir: "asc" },     // mais antigas (mais atrasadas) primeiro
+    historico: { col: "conclusao", dir: "desc" },  // mais recentes primeiro
+    estoque: { col: null, dir: "asc" },
+    equipamentos: { col: null, dir: "asc" }
+};
+const busca = { manut: "", estoque: "", equip: "" };
 
-    // Não sobrescrever dados locais válidos com uma cópia antiga do Excel.
-    if (!dadosLocaisCarregados) {
-        if (localStorage.getItem(CHAVE_ULTIMO_EXCEL)) {
-            await carregarUltimoExcel();
-        } else {
-            await carregarExcelOnline();
-        }
-    }
-
-    preencherFiltroAno(dadosOriginais);
-    atualizarFiltrosDashboard();
-    atualizarListaManutencao();
-    atualizarHistoricoManutencao();
-    atualizarTabelaEstoque();
-    atualizarTabelaEquipamentos();
-    atualizarDropdownEquipamentos();
-    atualizarDropdownSetores();
-    iniciarCentralMaquinas();
-});
-
-/* CENTRAL DE MÁQUINAS — API persistente e atualização por SSE */
-let dadosCentral = null, centralEventos = null, audioCentral = null, alarmeSonoroAtivo = false, intervaloAlarmeSonoro = null;
-const escCentral = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-function fmtCentralDate(v) { return v ? new Date(v).toLocaleString('pt-PT') : '—'; }
-function fmtCentralDuration(v) { let n=Math.max(0,Math.floor((Date.now()-new Date(v))/60000)); return `${Math.floor(n/60)}h ${n%60}m`; }
-function centralStatusClass(s) { return s==='FUNCIONANDO'?'running':s==='DESLIGADA'?'off':s==='AGUARDANDO ATENDIMENTO'?'waiting':'stopped'; }
-function centralEstadoIcone(s) { return s==='FUNCIONANDO'?'✓':s==='DESLIGADA'?'○':s==='AGUARDANDO ATENDIMENTO'?'◷':'⚠'; }
-function iniciarCentralMaquinas() {
-    // O navegador exige uma ação do utilizador antes de permitir áudio.
-    document.addEventListener('pointerdown', ativarAudioCentral, { once: true });
-    setInterval(()=>{ const el=document.getElementById('centralDataHora'); if(el) el.textContent=new Date().toLocaleString('pt-PT'); if(dadosCentral) renderCentral(dadosCentral); }, 30000);
-    carregarCentralMaquinas();
-    centralEventos = new EventSource('/api/events');
-    centralEventos.onopen=()=>centralLigacao(true);
-    centralEventos.onerror=()=>centralLigacao(false);
-    centralEventos.addEventListener('central-updated', e=>{ const d=JSON.parse(e.data); carregarCentralMaquinas(); alertaCentral(`${d.machine}: atualização recebida`); if(d.type==='new-occurrence') tocarAlertaCentral(); });
-}
-function centralLigacao(ok) { const dot=document.getElementById('centralLigacao'),txt=document.getElementById('centralLigacaoTexto'); if(dot)dot.className=`status-dot ${ok?'online':'offline'}`;if(txt)txt.textContent=ok?'Ligado ao servidor':'Reconexão ao servidor…'; }
-async function carregarCentralMaquinas() { try { const r=await fetch('/api/central',{cache:'no-store'}),d=await r.json();if(!r.ok)throw Error(d.error);dadosCentral=d;renderCentral(d);centralLigacao(true);const u=document.getElementById('centralUltimaAtualizacao');if(u)u.textContent=`Atualizado: ${new Date().toLocaleTimeString('pt-PT')}`;}catch(e){centralLigacao(false);alertaCentral(`Servidor indisponível: ${e.message}`)} }
-function renderCentral(d) { const m=d.metrics; const ids={cmTotal:m.total,cmFuncionando:m.functioning,cmParadas:m.stopped,cmDesligadas:m.off,cmAbertas:m.open,cmTempoParagem:`${m.downtimeMinutes} min`};Object.entries(ids).forEach(([id,v])=>{const el=document.getElementById(id);if(el)el.textContent=v});const grid=document.getElementById('centralMaquinasGrid');if(grid)grid.innerHTML=d.machines.map(x=>{const estado=x.displayStatus||x.status;return `<button class="machine-card ${centralStatusClass(estado)}" onclick="abrirDetalheMaquina('${escCentral(x.slug)}')"><div class="machine-card-top"><b>${escCentral(x.name)}</b><span class="machine-state">${centralEstadoIcone(estado)} ${escCentral(estado)}</span></div><small>${escCentral(x.identification)} · ${x.operatorConnected?'Ligada ao servidor':'Sem ligação ao servidor'}</small><p><b>Desde:</b> ${fmtCentralDate(x.statusSince)} · ${fmtCentralDuration(x.statusSince)}</p><p><b>Última ocorrência:</b> ${x.lastOccurrence?escCentral(x.lastOccurrence.reason):'Sem ocorrências'}</p>${estado==='DESLIGADA'&&x.offReason?`<p><b>Motivo:</b> ${escCentral(x.offReason)}</p>`:''}</button>`}).join('');const list=document.getElementById('centralOcorrencias');if(list)list.innerHTML=d.occurrences.slice(0,10).map(o=>`<button class="occurrence-row" onclick="abrirDetalheMaquina('${escCentral(o.machineSlug)}')"><b>${escCentral((d.machines.find(x=>x.slug===o.machineSlug)||{}).name||o.machineSlug)}</b><span>${escCentral(o.reason)}</span><small>${fmtCentralDate(o.reportedAt)} · ${escCentral(o.status)}</small></button>`).join('')||'<p>Sem ocorrências registadas.</p>'; sincronizarOcorrenciasCentralComManutencoes(d); atualizarAlarmeSonoro(d); }
-
-/* Espelha as ocorrências da Central na lista já existente, sem duplicar registos. */
-function tipoFalhaDaOcorrencia(motivo) {
-    const mapa = {'Avaria mecânica':'Mecânica','Avaria elétrica':'Elétrica','Problema pneumático':'Pneumática','Problema hidráulico':'Hidráulica','Erro de software':'Software','Erro do equipamento':'Equipamento','Falta de material':'Falta de material','Problema de qualidade':'Qualidade','Outro':'Outro'};
-    return mapa[motivo] || 'Outro';
-}
-function setorDaMaquinaCentral(maquina) {
-    const equipamento = equipamentos.find(e => normalizarTexto(e.nome) === normalizarTexto(maquina.name) || normalizarTexto(e.nome) === normalizarTexto(maquina.identification));
-    return equipamento?.setor || maquina.sector || 'Não definido';
-}
-function sincronizarOcorrenciasCentralComManutencoes(central) {
-    if (!Array.isArray(dadosOriginais) || !central?.occurrences) return;
-    let alterou = false;
-    central.occurrences.forEach(ocorrencia => {
-        const maquina = central.machines.find(m => m.slug === ocorrencia.machineSlug);
-        if (!maquina) return;
-        let manutencao = dadosOriginais.find(row => row?.CentralOccurrenceId === ocorrencia.id);
-        const descricao = [`Paragem comunicada pela Central: ${ocorrencia.reason}`, ocorrencia.description, ocorrencia.diagnosis ? `Diagnóstico: ${ocorrencia.diagnosis}` : '', ocorrencia.technicalNotes ? `Notas técnicas: ${ocorrencia.technicalNotes}` : ''].filter(Boolean).join(' — ');
-        const campos = {'CentralOccurrenceId':ocorrencia.id,'Data de Criação':new Date(ocorrencia.reportedAt),'Hora de Início':new Date(ocorrencia.reportedAt),'Manutenção':descricao,'Equipamento':maquina.name,'Setor':setorDaMaquinaCentral(maquina),'Tipo':'Corretiva','Falha':tipoFalhaDaOcorrencia(ocorrencia.reason),'Estado':ocorrencia.closedAt?'Concluído':'Pendente'};
-        if (ocorrencia.closedAt) campos['Hora de Conclusão'] = new Date(ocorrencia.closedAt);
-        if (manutencao) Object.assign(manutencao, campos); else dadosOriginais.push(campos);
-        alterou = true;
-    });
-    if (alterou) { guardarDadosLocalmente(); atualizarListaManutencao(); atualizarHistoricoManutencao(); preencherFiltroAno(dadosOriginais); atualizarFiltrosDashboard(); }
-}
-function alertaCentral(texto){const e=document.getElementById('centralAlerta');if(!e)return;e.textContent=texto;e.classList.add('show');setTimeout(()=>e.classList.remove('show'),7000)}
-function ativarAudioCentral(){ try { audioCentral = audioCentral || new (window.AudioContext || window.webkitAudioContext)(); audioCentral.resume(); if(dadosCentral) atualizarAlarmeSonoro(dadosCentral); } catch(_) {} }
-function haAlarmeNaoAceite(dados){ return dados.occurrences.some(o=>o.status==='ABERTA' && !o.closedAt); }
-function emitirBipAlarme(){ if(!audioCentral || audioCentral.state!=='running') return; const o=audioCentral.createOscillator(), g=audioCentral.createGain(); o.connect(g);g.connect(audioCentral.destination);o.type='square';o.frequency.setValueAtTime(880,audioCentral.currentTime);g.gain.setValueAtTime(.08,audioCentral.currentTime);g.gain.exponentialRampToValueAtTime(.001,audioCentral.currentTime+.28);o.start();o.stop(audioCentral.currentTime+.3); }
-function atualizarAlarmeSonoro(dados){ const pendente=haAlarmeNaoAceite(dados); if(pendente && audioCentral && audioCentral.state==='running' && !alarmeSonoroAtivo){ alarmeSonoroAtivo=true; emitirBipAlarme(); intervaloAlarmeSonoro=setInterval(emitirBipAlarme,900); alertaCentral('ALARME NÃO ACEITE — o aviso sonoro só para quando a ocorrência for marcada em atendimento.'); } if(!pendente && alarmeSonoroAtivo){ clearInterval(intervaloAlarmeSonoro);intervaloAlarmeSonoro=null;alarmeSonoroAtivo=false; } if(pendente && !audioCentral) alertaCentral('ALARME NÃO ACEITE — clique em qualquer ponto do Dashboard para ativar o aviso sonoro contínuo.'); }
-function tocarAlertaCentral(){ ativarAudioCentral(); emitirBipAlarme(); }
-async function abrirDetalheMaquina(slug){try{const r=await fetch(`/api/machines/${encodeURIComponent(slug)}`),d=await r.json();if(!r.ok)throw Error(d.error);const aberto=d.occurrences.find(o=>!o.closedAt);document.getElementById('centralDetalheConteudo').innerHTML=`<h2>${escCentral(d.machine.name)}</h2><p><b>${escCentral(d.machine.identification)}</b> · <span class="state-label ${centralStatusClass(d.machine.status)}">${centralEstadoIcone(d.machine.status)} ${escCentral(d.machine.status)}</span></p>${aberto?`<section><h3>Ocorrência aberta</h3><p><b>${escCentral(aberto.reason)}</b><br>${escCentral(aberto.description||'Sem descrição')}<br><small>${fmtCentralDate(aberto.reportedAt)}</small></p><label>Diagnóstico<textarea id="cmDiagnostico">${escCentral(aberto.diagnosis)}</textarea></label><label>Notas técnicas<textarea id="cmNotas">${escCentral(aberto.technicalNotes)}</textarea></label><div class="modal-actions">${aberto.status==='ABERTA'?`<button onclick="tratarOcorrencia('${aberto.id}','attend')">Marcar em atendimento</button>`:''}<button onclick="tratarOcorrencia('${aberto.id}','resolve')">Resolver e confirmar operação</button></div></section>`:`<div class="modal-actions"><button onclick="alterarEstadoMaquina('${slug}','DESLIGADA')">Registar desligada</button>${d.machine.status==='DESLIGADA'?`<button onclick="alterarEstadoMaquina('${slug}','FUNCIONANDO')">Confirmar operacional</button>`:''}</div>`}<h3>Histórico</h3><div class="detail-history">${d.occurrences.map(o=>`<p><b>${escCentral(o.reason)}</b> — ${escCentral(o.status)}<br><small>${fmtCentralDate(o.reportedAt)}${o.closedAt?' → '+fmtCentralDate(o.closedAt):''}</small></p>`).join('')||'<p>Sem histórico.</p>'}</div>`;document.getElementById('modalCentral').style.display='flex';}catch(e){alertaCentral(e.message)}}
-async function tratarOcorrencia(id,action){const diagnosis=document.getElementById('cmDiagnostico').value,technicalNotes=document.getElementById('cmNotas').value;const r=await fetch(`/api/occurrences/${id}/${action}`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({diagnosis,technicalNotes})}),d=await r.json();if(!r.ok)return alertaCentral(d.error);fecharModalCentral();carregarCentralMaquinas();}
-async function alterarEstadoMaquina(slug,status){let reason='';if(status==='DESLIGADA'){reason=prompt('Motivo do desligamento (opcional):')||'';}const r=await fetch(`/api/machines/${slug}/status`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({status,reason})}),d=await r.json();if(!r.ok)return alertaCentral(d.error);fecharModalCentral();carregarCentralMaquinas();}
-function fecharModalCentral(e){if(e&&e.target!==document.getElementById('modalCentral'))return;document.getElementById('modalCentral').style.display='none';}
-
-document.addEventListener("change", function (e) {
-    if (e.target?.id !== "novoEquipamento") return;
-    const eq = equipamentos.find(x => x.nome === e.target.value);
-    const setor = document.getElementById("novoSetor");
-    if (eq && setor) setor.value = eq.setor;
-});
-
-
-/* NAVEGAÇÃO */
-function atualizarIndicadorSidebar(pagina) {
-    const paginaPrincipal = pagina === "historico" ? "manutencao" : pagina === "novoItem" ? "estoque" : pagina;
-    document.querySelectorAll(".sidebar a").forEach(link => {
-        const destino = link.getAttribute("onclick")?.match(/mostrarPagina\('([^']+)'\)/)?.[1];
-        const ativo = destino === paginaPrincipal;
-        link.classList.toggle("pagina-atual", ativo);
-        if (ativo) link.setAttribute("aria-current", "page");
-        else link.removeAttribute("aria-current");
-    });
-}
-
-function mostrarPagina(pagina) {
-    paginaAtual = pagina;
-    atualizarIndicadorSidebar(pagina);
-    
-    let painel = document.getElementById("painelManutencao");
-    if (painel) painel.style.display = "none";
-    const modalManutencao = document.getElementById("modalManutencao");
-    if (modalManutencao) modalManutencao.style.display = "none";
-    
-    let atual = document.querySelector(".page.active");
-    if (atual) {
-        paginaAnterior = atual.id;
-    }
-
-    document.querySelectorAll(".page").forEach(p => p.classList.remove("active"));
-    document.getElementById(pagina).classList.add("active");
-
-    if (pagina === "manutencao") {
-        atualizarListaManutencao();
-    }
-
-    if (pagina === "historico") {
-        atualizarHistoricoManutencao();
-    }
-
-    if (pagina === "estoque") {
-        atualizarTabelaEstoque();
-    }
-
-    if (pagina === "configuracoes") {
-        atualizarTabelaEquipamentos();
-    }
-}
-/* NORMALIZAR TEXTO */
+/* ============================================================
+   TEXTO E DATAS
+   ============================================================ */
 function normalizarTexto(txt) {
-    return String(txt || "")
-        .toLowerCase()
-        .normalize("NFD")
-        .replace(/[\u0300-\u036f]/g, "")
-        .trim();
+    return String(txt ?? "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").trim();
 }
-/* DETECTAR COLUNA */
-function detectarColuna(row, nomes) {
-    for (let key in row) {
-        let keyNormalizada = normalizarTexto(key);
 
-        for (let nome of nomes) {
-            if (keyNormalizada.includes(normalizarTexto(nome))) {
-                return row[key];
-            }
-        }
+function escaparHtml(v) {
+    return String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+function excelDateToJSDate(valor) {
+    if (valor === null || valor === undefined || valor === "") return null;
+    if (valor instanceof Date) return Number.isNaN(valor.getTime()) ? null : new Date(valor.getTime());
+
+    if (typeof valor === "number" && Number.isFinite(valor)) {
+        // Número de série do Excel, mantendo a hora local do arquivo.
+        const dias = Math.floor(valor);
+        const minutos = Math.round((valor - dias) * 1440);
+        const base = new Date(Date.UTC(1899, 11, 30) + dias * 86400000);
+        const d = new Date(base.getUTCFullYear(), base.getUTCMonth(), base.getUTCDate(), 0, minutos);
+        return Number.isNaN(d.getTime()) ? null : d;
     }
 
+    if (typeof valor === "string") {
+        const texto = valor.trim();
+        if (!texto) return null;
+        const iso = texto.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?$/);
+        if (iso) {
+            const [, ys, ms, ds, hs = "0", mins = "0", secs = "0"] = iso;
+            const d = new Date(+ys, +ms - 1, +ds, +hs, +mins, +secs);
+            if (d.getFullYear() !== +ys || d.getMonth() !== +ms - 1 || d.getDate() !== +ds) return null;
+            return d;
+        }
+        const pt = texto.match(/^(\d{1,2})[\/.](\d{1,2})[\/.](\d{4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/);
+        if (pt) {
+            const [, ds, ms, ys, hs = "0", mins = "0", secs = "0"] = pt;
+            const dia = +ds, mes = +ms, ano = +ys, hora = +hs, minuto = +mins, segundo = +secs;
+            if (mes < 1 || mes > 12 || dia < 1 || dia > 31 || hora > 23 || minuto > 59 || segundo > 59) return null;
+            const d = new Date(ano, mes - 1, dia, hora, minuto, segundo);
+            if (d.getFullYear() !== ano || d.getMonth() !== mes - 1 || d.getDate() !== dia) return null;
+            return d;
+        }
+        const parsed = new Date(texto);
+        return Number.isNaN(parsed.getTime()) ? null : parsed;
+    }
     return null;
 }
-/* GRAVAR CAMPO SEM QUEBRAR NOMES ORIGINAIS */
-function definirCampo(row, nomes, nomePadrao, valor) {
-    for (let key in row) {
-        let keyNormalizada = normalizarTexto(key);
 
-        for (let nome of nomes) {
-            if (keyNormalizada.includes(normalizarTexto(nome))) {
-                row[key] = valor;
-                return;
-            }
-        }
+const dois = n => String(n).padStart(2, "0");
+
+function formatarData(valor) {
+    const d = excelDateToJSDate(valor);
+    return d ? `${dois(d.getDate())}/${dois(d.getMonth() + 1)}/${d.getFullYear()}` : "";
+}
+
+function formatarDataHora(valor) {
+    const d = excelDateToJSDate(valor);
+    return d ? `${formatarData(d)} ${dois(d.getHours())}:${dois(d.getMinutes())}` : "";
+}
+
+function formatarDataInput(valor) {
+    const d = excelDateToJSDate(valor);
+    return d ? `${d.getFullYear()}-${dois(d.getMonth() + 1)}-${dois(d.getDate())}` : "";
+}
+
+function formatarDataHoraInput(valor) {
+    const d = excelDateToJSDate(valor);
+    return d ? `${formatarDataInput(d)}T${dois(d.getHours())}:${dois(d.getMinutes())}` : "";
+}
+
+function timestamp(valor) {
+    const d = excelDateToJSDate(valor);
+    return d ? d.getTime() : 0;
+}
+
+function diferencaDias(dataInicial, dataFinal = new Date()) {
+    const inicio = excelDateToJSDate(dataInicial);
+    if (!inicio) return 0;
+    const a = new Date(inicio.getFullYear(), inicio.getMonth(), inicio.getDate());
+    const b = new Date(dataFinal.getFullYear(), dataFinal.getMonth(), dataFinal.getDate());
+    return Math.round((b - a) / 86400000);
+}
+
+function calcularMinutosEntre(inicio, conclusao) {
+    const a = excelDateToJSDate(inicio), b = excelDateToJSDate(conclusao);
+    if (!a || !b) return null;
+    const dif = b - a;
+    return dif < 0 ? null : Math.round(dif / 60000);
+}
+
+function formatarDuracao(minutos) {
+    if (minutos === null || minutos === undefined || Number.isNaN(minutos)) return "0h";
+    const h = Math.floor(minutos / 60), m = minutos % 60;
+    if (h > 0 && m > 0) return `${h}h ${m}m`;
+    if (h > 0) return `${h}h`;
+    return `${m}m`;
+}
+
+/* ============================================================
+   CAMPOS DAS MANUTENÇÕES
+   As colunas do Excel podem ter nomes diferentes; estas funções acham a certa.
+   ============================================================ */
+function detectarColuna(row, nomes) {
+    for (const key in row) {
+        const k = normalizarTexto(key);
+        for (const nome of nomes) if (k.includes(normalizarTexto(nome))) return row[key];
     }
-
-    row[nomePadrao] = valor;
+    return null;
 }
-/* PEGAR CAMPOS */
+
 function getData(row) {
-
-    // ✅ PRIORIDADE 1 — campo já certo
     if (row["Data de Inserção"]) return row["Data de Inserção"];
-
-    // ✅ PRIORIDADE 2 — hora início (TEU CASO REAL)
     if (row["Hora de Início"]) return row["Hora de Início"];
-
-    // ✅ fallback automático
-    let valor = detectarColuna(row, [
-        "data de insercao",
-        "data de inserção",
-        "data",
-        "hora de inicio",
-        "hora de início"
-    ]);
-
-    return valor || null;
+    return detectarColuna(row, ["data de insercao", "data", "hora de inicio"]) || null;
 }
-
-function getDataCriacao(row) {
-    return detectarColuna(row, ["data de criacao", "data de criação", "data de insercao", "data de inserção"]);
-}
-
-function getEquipamento(row) {
-    return detectarColuna(row, ["equipamento", "maquina", "máquina"]);
-}
-
-function getManutencao(row) {
-    return row?.["Manutenção"] ?? row?.["Manutencao"] ?? detectarColuna(row, ["manutencao"]);
-}
-
-function getSetor(row) {
-    return detectarColuna(row, ["setor", "area", "área"]);
-}
+const getDataCriacao = row => row["Data de Criação"] || detectarColuna(row, ["data de criacao", "data de insercao"]);
+const getEquipamento = row => detectarColuna(row, ["equipamento", "maquina"]);
+const getManutencao = row => row?.["Manutenção"] ?? row?.["Manutencao"] ?? detectarColuna(row, ["manutencao"]);
+const getSetor = row => detectarColuna(row, ["setor", "area"]);
+const getFrequencia = row => detectarColuna(row, ["frequencia"]);
+const getFalha = row => row["Tipo de Falha"] || row["Falha"] || row.falha || "";
+const getEstado = row => row["Estado"] || detectarColuna(row, ["estado"]) || "";
 
 function getTipo(row) {
     if (!row) return "";
@@ -267,1565 +170,1101 @@ function getTipo(row) {
     return especifica !== undefined ? row[especifica] : "";
 }
 
-function getFalha(row) {
-    return row["Tipo de Falha"] || row["Falha"] || row.falha || "";
-}
-
-function getEstado(row) {
-
-    // ✅ prioridade total
-    if (row["Estado"]) return row["Estado"];
-
-    // ✅ fallback
-    let valor = detectarColuna(row, ["estado"]);
-
-    return valor || "";
-}
-
-function getDescricao(row) {
-    return detectarColuna(row, ["descricao", "descrição"]);
-}
-
 function getDataConclusao(row) {
-
     if (row["Data de Conclusão"]) return row["Data de Conclusão"];
-
     if (row["Hora de Conclusão"]) return row["Hora de Conclusão"];
-
-    let valor = detectarColuna(row, [
-        "data de conclusao",
-        "data de conclusão",
-        "conclusao",
-        "conclusão",
-        "hora de conclusao",
-        "hora de conclusão"
-    ]);
-
-    return valor || null;
+    return detectarColuna(row, ["data de conclusao", "conclusao", "hora de conclusao"]) || null;
 }
 
-function getHoraInicio(row) {
-    return detectarColuna(row, [
-        "hora de inicio",
-        "hora de início",
-        "hora inicio",
-        "hora início",
-        "inicio",
-        "início",
-        "inicio defeito",
-        "início defeito"
-    ]);
+const getHoraInicio = row => detectarColuna(row, ["hora de inicio", "hora inicio", "inicio"]);
+const getHoraConclusao = row => detectarColuna(row, ["hora de conclusao", "hora conclusao", "fim", "hora final"]);
+
+const estaConcluida = row => normalizarTexto(getEstado(row)).includes("concl");
+const inicioDe = row => getHoraInicio(row) || getData(row);
+const conclusaoDe = row => getHoraConclusao(row) || getDataConclusao(row);
+const duracaoMin = row => calcularMinutosEntre(inicioDe(row), conclusaoDe(row));
+const diasEmAberto = row => diferencaDias(getDataCriacao(row) || getData(row));
+
+/* Grava um valor no nome padrão da coluna e em todas as colunas equivalentes
+   que vieram do Excel, para a edição aparecer qualquer que seja o nome original. */
+function definirTodos(row, teste, chavePadrao, valor) {
+    for (const k of Object.keys(row)) if (teste(normalizarTexto(k))) row[k] = valor;
+    row[chavePadrao] = valor;
 }
 
-function getHoraConclusao(row) {
-    return detectarColuna(row, [
-        "hora de conclusao",
-        "hora de conclusão",
-        "hora conclusao",
-        "hora conclusão",
-        "fim",
-        "fim defeito",
-        "hora final"
-    ]);
+function aplicarCampos(row, c) {
+    definirTodos(row, n => n.includes("data de criacao"), "Data de Criação", c.criacao);
+    definirTodos(row, n => n.includes("inicio"), "Hora de Início", c.inicio);
+    definirTodos(row, n => n.includes("conclusao") || n === "fim" || n.includes("fim defeito") || n.includes("hora final"), "Hora de Conclusão", c.conclusao);
+    definirTodos(row, n => n === "manutencao", "Manutenção", c.descricao);
+    definirTodos(row, n => n.includes("equipamento") || n.includes("maquina"), "Equipamento", c.equipamento);
+    definirTodos(row, n => n.includes("setor") || n === "area", "Setor", c.setor);
+    definirTodos(row, n => n === "tipo" || n.includes("tipo de manutencao"), "Tipo de Manutenção", c.tipo);
+    definirTodos(row, n => n === "falha" || n.includes("tipo de falha"), "Tipo de Falha", c.falha);
+    definirTodos(row, n => n.includes("frequencia"), "Frequencia", c.frequencia);
+    definirTodos(row, n => n.includes("estado"), "Estado", c.estado);
 }
 
-function getRecorrente(row) {
-    return detectarColuna(row, ["recorrente"]);
-}
-
-function getFrequencia(row) {
-    return detectarColuna(row, ["frequencia", "frequência"]);
-}
-/* DATAS */
-function excelDateToJSDate(valor) {
-    if (valor === null || valor === undefined || valor === "") return null;
-    if (valor instanceof Date) return Number.isNaN(valor.getTime()) ? null : new Date(valor.getTime());
-
-    if (typeof valor === "number" && Number.isFinite(valor)) {
-        // Serial Excel: preservar a hora local representada pelo ficheiro.
-        const dias = Math.floor(valor);
-        const fracao = valor - dias;
-        const base = new Date(Date.UTC(1899, 11, 30) + dias * 86400000);
-        const minutos = Math.round(fracao * 1440);
-        const d = new Date(base.getUTCFullYear(), base.getUTCMonth(), base.getUTCDate(), 0, minutos);
-        return Number.isNaN(d.getTime()) ? null : d;
-    }
-
-    if (typeof valor === "string") {
-        const texto = valor.trim();
-        if (!texto) return null;
-        // ISO (inclui yyyy-mm-dd e yyyy-mm-ddThh:mm)
-        const iso = texto.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?$/);
-        if (iso) {
-            const [, ys, ms, ds, hs = "0", mins = "0", secs = "0"] = iso;
-            const d = new Date(Number(ys), Number(ms)-1, Number(ds), Number(hs), Number(mins), Number(secs));
-            if (d.getFullYear() !== Number(ys) || d.getMonth() !== Number(ms)-1 || d.getDate() !== Number(ds)) return null;
-            return d;
-        }
-        // Português: dd/mm/yyyy [hh:mm[:ss]]
-        const pt = texto.match(/^(\d{1,2})[\/.](\d{1,2})[\/.](\d{4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/);
-        if (pt) {
-            const [, ds, ms, ys, hs = "0", mins = "0", secs = "0"] = pt;
-            const dia=Number(ds), mes=Number(ms), ano=Number(ys), hora=Number(hs), minuto=Number(mins), segundo=Number(secs);
-            if (mes < 1 || mes > 12 || dia < 1 || dia > 31 || hora > 23 || minuto > 59 || segundo > 59) return null;
-            const d = new Date(ano, mes-1, dia, hora, minuto, segundo);
-            if (d.getFullYear() !== ano || d.getMonth() !== mes-1 || d.getDate() !== dia) return null;
-            return d;
-        }
-        // Último recurso para strings ISO com timezone explícito.
-        const parsed = new Date(texto);
-        return Number.isNaN(parsed.getTime()) ? null : parsed;
-    }
-    return null;
-}
-function formatarData(valor) {
-    let d = excelDateToJSDate(valor);
-    return d ? d.toLocaleDateString("pt-PT") : "";
-}
-
-function formatarDataHora(valor) {
-    let d = excelDateToJSDate(valor);
-    if (!d) return "";
-
-    let data = d.toLocaleDateString("pt-PT");
-    let hora = String(d.getHours()).padStart(2, "0");
-    let minuto = String(d.getMinutes()).padStart(2, "0");
-
-    return `${data} ${hora}:${minuto}`;
-}
-
-function formatarDataInput(valor) {
-    let d = excelDateToJSDate(valor);
-    if (!d) return "";
-
-    let ano = d.getFullYear();
-    let mes = String(d.getMonth() + 1).padStart(2, "0");
-    let dia = String(d.getDate()).padStart(2, "0");
-
-    return `${ano}-${mes}-${dia}`;
-}
-
-function formatarDataHoraInput(valor) {
-    let d = excelDateToJSDate(valor);
-    if (!d) return "";
-
-    let ano = d.getFullYear();
-    let mes = String(d.getMonth() + 1).padStart(2, "0");
-    let dia = String(d.getDate()).padStart(2, "0");
-    let hora = String(d.getHours()).padStart(2, "0");
-    let minuto = String(d.getMinutes()).padStart(2, "0");
-
-    return `${ano}-${mes}-${dia}T${hora}:${minuto}`;
-}
-
-function formatarHora(valor) {
-    let d = excelDateToJSDate(valor);
-    if (!d) return "";
-
-    let hora = String(d.getHours()).padStart(2, "0");
-    let minuto = String(d.getMinutes()).padStart(2, "0");
-
-    return `${hora}:${minuto}`;
-}
-
-function nomeDiaSemana(data) {
-    let nomes = ["domingo", "segunda", "terça", "quarta", "quinta", "sexta", "sábado"];
-    return nomes[data.getDay()];
-}
-
-function estaConcluida(row) {
-    return normalizarTexto(getEstado(row)).includes("concl");
-}
-
-function diferencaDias(dataInicial, dataFinal) {
-    let inicio = excelDateToJSDate(dataInicial);
-    let fim = dataFinal || new Date();
-
-    if (!inicio) return 0;
-
-    let inicioSemHora = new Date(inicio.getFullYear(), inicio.getMonth(), inicio.getDate());
-    let fimSemHora = new Date(fim.getFullYear(), fim.getMonth(), fim.getDate());
-
-    return Math.floor((fimSemHora - inicioSemHora) / (1000 * 60 * 60 * 24));
-}
-
-function adicionarDias(dataBase, dias) {
-    let data = excelDateToJSDate(dataBase) || new Date();
-    let novaData = new Date(data);
-    novaData.setDate(novaData.getDate() + dias);
-    return novaData;
-}
-
-function adicionarHoras(dataBase, horas) {
-    let data = excelDateToJSDate(dataBase) || new Date();
-    let novaData = new Date(data);
-    novaData.setHours(novaData.getHours() + horas);
-    return novaData;
-}
-
-function calcularMinutosEntre(inicio, conclusao) {
-    let dataInicio = excelDateToJSDate(inicio);
-    let dataConclusao = excelDateToJSDate(conclusao);
-
-    if (!dataInicio || !dataConclusao) return null;
-
-    let diferenca = dataConclusao - dataInicio;
-
-    if (diferenca < 0) return null;
-
-    return Math.round(diferenca / 60000);
-}
-
-function formatarDuracao(minutos) {
-    if (minutos === null || minutos === undefined || isNaN(minutos)) return "0h";
-
-    let horas = Math.floor(minutos / 60);
-    let mins = minutos % 60;
-
-    if (horas > 0 && mins > 0) return `${horas}h ${mins}m`;
-    if (horas > 0) return `${horas}h`;
-    return `${mins}m`;
-}
-/* NORMALIZAR DADOS ANTIGOS */
+/* Registros antigos sem data de criação recebem a de início (sem inventar horários). */
 function normalizarHorariosExistentes() {
-    // Conserva a data antiga como criação sem inventar horários de início ou conclusão.
-    dadosOriginais.forEach(row => {
+    dados.forEach(row => {
         if (!row || typeof row !== "object") return;
-        const criacao = getDataCriacao(row) || getHoraInicio(row) || getData(row);
-        const dataCriacao = excelDateToJSDate(criacao);
-        if (dataCriacao && !getDataCriacao(row)) definirCampo(row, ["data de criacao", "data de criação"], "Data de Criação", dataCriacao);
-        const conclusao = getHoraConclusao(row) || getDataConclusao(row);
-        if (conclusao) {
-            const dataConclusao = excelDateToJSDate(conclusao);
-            if (dataConclusao && !getHoraConclusao(row)) definirCampo(row, ["hora de conclusao", "hora de conclusão", "fim"], "Hora de Conclusão", dataConclusao);
+        if (!getDataCriacao(row)) {
+            const d = excelDateToJSDate(getHoraInicio(row) || getData(row));
+            if (d) row["Data de Criação"] = d;
         }
+        const conclusao = excelDateToJSDate(getDataConclusao(row));
+        if (conclusao && !getHoraConclusao(row)) row["Hora de Conclusão"] = conclusao;
     });
-}/* GUARDAR/CARREGAR DADOS LOCALMENTE */
-function guardarDadosLocalmente() {
+}
+
+/* ============================================================
+   ARMAZENAMENTO
+   ============================================================ */
+function salvarLocal(chave, valor) {
     try {
-        localStorage.setItem(CHAVE_DADOS_LOCAL, JSON.stringify(dadosOriginais));
+        localStorage.setItem(chave, JSON.stringify(valor));
         return true;
     } catch (erro) {
-        console.error("Não foi possível guardar as manutenções localmente:", erro);
-        mostrarMensagem("Erro ao guardar dados: armazenamento cheio ou indisponível.");
+        console.error("Erro ao salvar", chave, erro);
+        toast("Não foi possível salvar: o armazenamento do navegador está cheio ou bloqueado.", "erro");
         return false;
     }
 }
 
-function carregarDadosGuardados() {
-    const dados = localStorage.getItem(CHAVE_DADOS_LOCAL);
-    if (dados === null) return false;
+function lerLista(chave) {
     try {
-        const parsed = JSON.parse(dados);
-        if (!Array.isArray(parsed)) throw new Error("Formato de dados inválido");
-        dadosOriginais = parsed;
-        normalizarHorariosExistentes();
-        guardarDadosLocalmente();
-        preencherFiltroAno(dadosOriginais);
-        atualizarFiltrosDashboard();
-        atualizarListaManutencao();
-        atualizarHistoricoManutencao();
-        return true;
-    } catch (erro) {
-        console.error("Erro ao carregar dados guardados:", erro);
-        mostrarMensagem("Os dados locais estão inválidos. Importe um Excel válido.");
-        return false;
+        const v = JSON.parse(localStorage.getItem(chave));
+        return Array.isArray(v) ? v : null;
+    } catch {
+        return null;
     }
 }
-/* DESTRUIR GRÁFICOS */
-function destroyCharts() {
-    charts.forEach(c => c.destroy());
-    charts = [];
+
+const salvarDados = () => salvarLocal(CHAVE_DADOS_LOCAL, dados);
+const salvarEstoque = () => salvarLocal(CHAVE_ESTOQUE, estoque);
+const salvarEquipamentos = () => salvarLocal(CHAVE_EQUIPAMENTOS, equipamentos);
+
+/* ============================================================
+   AVISOS
+   ============================================================ */
+let toastTimer = null;
+function toast(texto, tipo = "ok") {
+    const el = $("toast");
+    el.textContent = texto;
+    el.className = `toast ${tipo}`;
+    el.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.hidden = true; }, tipo === "erro" ? 6000 : 3500);
 }
-/* FILTROS DO DASHBOARD */
-function preencherFiltroAno(data) {
-    let anos = new Set();
 
-    data.forEach(row => {
-        let d = excelDateToJSDate(getData(row));
-        if (d) anos.add(d.getFullYear());
+/* ============================================================
+   NAVEGAÇÃO
+   ============================================================ */
+function paginaDoHash() {
+    const h = location.hash.slice(1);
+    return PAGINAS.includes(h) ? h : "dashboard";
+}
+
+function mostrarPagina(pagina) {
+    document.querySelectorAll(".page").forEach(s => { s.hidden = s.id !== "pg-" + pagina; });
+    window.scrollTo(0, 0);
+    document.querySelectorAll(".sidebar a").forEach(a => {
+        if (a.dataset.page === pagina) a.setAttribute("aria-current", "page");
+        else a.removeAttribute("aria-current");
     });
+    fecharTodosModais();
+}
 
-    let select = document.getElementById("anoFiltro");
-    let valorAnterior = select.value;
-    select.innerHTML = "";
+/* ============================================================
+   MODAIS
+   ============================================================ */
+function abrirModal(id) {
+    $(id).hidden = false;
+    document.body.classList.add("modal-aberto");
+}
 
-    let anosArray = Array.from(anos).sort((a,b) => a-b);
+function fecharModal(id) {
+    $(id).hidden = true;
+    if (!document.querySelector(".modal:not([hidden])")) document.body.classList.remove("modal-aberto");
+}
 
-    anosArray.forEach(ano => {
-        let option = document.createElement("option");
-        option.value = ano;
-        option.textContent = ano;
-        select.appendChild(option);
+function fecharTodosModais() {
+    document.querySelectorAll(".modal").forEach(m => { m.hidden = true; });
+    document.body.classList.remove("modal-aberto");
+}
+
+function mostrarErroForm(id, texto) {
+    const el = $(id);
+    el.textContent = texto || "";
+    el.hidden = !texto;
+}
+
+/* Seleciona um valor num <select>; se ele não existir na lista (ex.: veio do Excel), é acrescentado. */
+function definirSelect(select, valor) {
+    const v = valor === null || valor === undefined ? "" : String(valor);
+    if (v && ![...select.options].some(o => o.value === v)) {
+        const opt = new Option(v, v);
+        select.appendChild(opt);
+    }
+    select.value = v;
+}
+
+function preencherSelect(select, opcoes, textoVazio = "— Selecionar —") {
+    const atual = select.value;
+    select.replaceChildren(new Option(textoVazio, ""));
+    opcoes.forEach(({ valor, texto }) => select.appendChild(new Option(texto ?? valor, valor)));
+    if ([...select.options].some(o => o.value === atual)) select.value = atual;
+}
+
+function listaSetores() {
+    const todos = new Set(SETORES_PADRAO);
+    equipamentos.forEach(e => e.setor && todos.add(String(e.setor).trim()));
+    dados.forEach(r => { const s = String(getSetor(r) || "").trim(); if (s) todos.add(s); });
+    return [...todos].sort((a, b) => a.localeCompare(b, "pt-BR"));
+}
+
+function atualizarListasAuxiliares() {
+    $("listaSetores").replaceChildren(...listaSetores().map(s => new Option(s)));
+    const nomes = [...new Set(equipamentos.map(e => e.nome))].sort((a, b) => a.localeCompare(b, "pt-BR"));
+    $("listaEquipamentos").replaceChildren(...nomes.map(n => new Option(n)));
+}
+
+/* ============================================================
+   TABELA GENÉRICA (ordenação, seleção, busca)
+   ============================================================ */
+function compararValores(a, b, direcao) {
+    const r = (typeof a === "number" && typeof b === "number")
+        ? a - b
+        : String(a ?? "").localeCompare(String(b ?? ""), "pt-BR", { numeric: true, sensitivity: "base" });
+    return direcao === "asc" ? r : -r;
+}
+
+function alternarOrdem(estado, col) {
+    if (estado.col === col) estado.dir = estado.dir === "asc" ? "desc" : "asc";
+    else { estado.col = col; estado.dir = "asc"; }
+}
+
+function filtrarBusca(linhas, colunas, termo) {
+    const palavras = normalizarTexto(termo).split(/\s+/).filter(Boolean);
+    if (!palavras.length) return linhas;
+    return linhas.filter(o => {
+        const texto = normalizarTexto(colunas.map(c => c.texto ? c.texto(o) : c.val(o)).join(" "));
+        return palavras.every(p => texto.includes(p));
     });
+}
 
-    if (anosArray.length > 0) {
-        if (valorAnterior && anos.has(Number(valorAnterior))) {
-            select.value = valorAnterior;
-        } else {
-            select.value = Math.max(...anosArray);
+function renderTabela(cfg) {
+    const tabela = $(cfg.tabela);
+    const thead = tabela.tHead, tbody = tabela.tBodies[0];
+
+    const trh = document.createElement("tr");
+    cfg.colunas.forEach(c => {
+        const th = document.createElement("th");
+        th.scope = "col";
+        if (c.cls) th.className = c.cls;
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "th-sort";
+        b.textContent = c.label;
+        if (cfg.ordem.col === c.key) {
+            b.dataset.dir = cfg.ordem.dir;
+            th.setAttribute("aria-sort", cfg.ordem.dir === "asc" ? "ascending" : "descending");
         }
+        b.addEventListener("click", () => cfg.aoOrdenar(c.key));
+        th.appendChild(b);
+        trh.appendChild(th);
+    });
+    thead.replaceChildren(trh);
+
+    const linhas = [...cfg.linhas];
+    const colOrdem = cfg.colunas.find(c => c.key === cfg.ordem.col);
+    if (colOrdem) {
+        const chave = colOrdem.sort || (o => normalizarTexto(colOrdem.val(o)));
+        linhas.sort((a, b) => compararValores(chave(a), chave(b), cfg.ordem.dir));
     }
+
+    const frag = document.createDocumentFragment();
+    linhas.forEach(o => {
+        const tr = document.createElement("tr");
+        tr.tabIndex = 0;
+        if (o === cfg.selecionado) tr.classList.add("selecionada");
+        const classe = cfg.classeLinha?.(o);
+        if (classe) tr.classList.add(classe);
+        cfg.colunas.forEach(c => {
+            const td = document.createElement("td");
+            if (c.cls) td.className = c.cls;
+            const v = c.val(o);
+            if (c.html) td.innerHTML = v; else td.textContent = v ?? "";
+            tr.appendChild(td);
+        });
+        const selecionar = () => {
+            tbody.querySelectorAll("tr.selecionada").forEach(r => r.classList.remove("selecionada"));
+            tr.classList.add("selecionada");
+            cfg.aoSelecionar(o);
+        };
+        tr.addEventListener("click", selecionar);
+        tr.addEventListener("dblclick", () => { selecionar(); cfg.aoAbrir(o); });
+        tr.addEventListener("keydown", e => {
+            if (e.key === "Enter") { selecionar(); cfg.aoAbrir(o); }
+            else if (e.key === " ") { e.preventDefault(); selecionar(); }
+        });
+        frag.appendChild(tr);
+    });
+    tbody.replaceChildren(frag);
+
+    const vazio = tabela.parentElement.querySelector(".table-empty");
+    vazio.textContent = cfg.vazio;
+    vazio.hidden = linhas.length > 0;
+}
+
+/* ============================================================
+   MANUTENÇÕES
+   ============================================================ */
+function classeAtraso(dias) {
+    if (dias > 15) return "vermelho";
+    if (dias > 7) return "laranja";
+    if (dias >= 2) return "amarelo";
+    return "";
+}
+
+function textoDias(d) {
+    if (d < 0) return "agendada";
+    if (d === 0) return "hoje";
+    return d === 1 ? "1 dia" : `${d} dias`;
+}
+
+const COLS_MANUT = {
+    criacao: { label: "Criação", val: r => formatarData(getDataCriacao(r)), sort: r => timestamp(getDataCriacao(r)), cls: "num" },
+    inicio: { label: "Início", val: r => formatarDataHora(getHoraInicio(r)), sort: r => timestamp(getHoraInicio(r)), cls: "num" },
+    conclusao: { label: "Conclusão", val: r => formatarDataHora(conclusaoDe(r)), sort: r => timestamp(conclusaoDe(r)), cls: "num" },
+    duracao: { label: "Duração", val: r => { const m = duracaoMin(r); return m === null ? "" : formatarDuracao(m); }, sort: r => duracaoMin(r) ?? -1, cls: "num" },
+    descricao: { label: "Descrição", val: r => getManutencao(r) || "", cls: "col-desc" },
+    equipamento: { label: "Equipamento", val: r => getEquipamento(r) || "" },
+    setor: { label: "Setor", val: r => getSetor(r) || "" },
+    tipo: { label: "Tipo", val: r => getTipo(r) || "" },
+    falha: { label: "Falha", val: r => getFalha(r) || "" },
+    atraso: {
+        label: "Em aberto",
+        html: true,
+        val: r => {
+            const d = diasEmAberto(r), c = classeAtraso(d);
+            return `<span class="badge${c ? " badge-" + c : ""}">${textoDias(d)}</span>`;
+        },
+        texto: r => textoDias(diasEmAberto(r)),
+        sort: r => diasEmAberto(r)
+    }
+};
+
+const COLUNAS_ABA = {
+    pendentes: ["criacao", "inicio", "descricao", "equipamento", "setor", "tipo", "falha", "atraso"],
+    historico: ["criacao", "inicio", "conclusao", "duracao", "descricao", "equipamento", "setor", "tipo", "falha"]
+};
+
+function renderManut() {
+    const pendentes = dados.filter(r => !estaConcluida(r));
+    const historico = dados.filter(estaConcluida);
+    $("countPend").textContent = pendentes.length;
+    $("countHist").textContent = historico.length;
+
+    const colunas = COLUNAS_ABA[abaManut].map(key => ({ key, ...COLS_MANUT[key] }));
+    const lista = filtrarBusca(abaManut === "pendentes" ? pendentes : historico, colunas, busca.manut);
+    if (selManut && !lista.includes(selManut)) selManut = null;
+
+    document.querySelectorAll(".tab").forEach(t => t.setAttribute("aria-selected", String(t.dataset.tab === abaManut)));
+    $("legendaAtraso").hidden = abaManut !== "pendentes";
+
+    renderTabela({
+        tabela: "tabelaManut",
+        colunas,
+        linhas: lista,
+        ordem: ordem[abaManut],
+        selecionado: selManut,
+        classeLinha: abaManut === "pendentes" ? r => { const c = classeAtraso(diasEmAberto(r)); return c ? "atraso-" + c : ""; } : null,
+        aoSelecionar: r => { selManut = r; atualizarBotoesManut(); },
+        aoAbrir: r => abrirModalManut(r),
+        aoOrdenar: col => { alternarOrdem(ordem[abaManut], col); renderManut(); },
+        vazio: busca.manut ? "Nenhuma manutenção encontrada para essa busca."
+            : abaManut === "pendentes" ? "Nenhuma manutenção pendente. 🎉" : "Nenhuma manutenção concluída ainda."
+    });
+    atualizarBotoesManut();
+}
+
+function atualizarBotoesManut() {
+    $("btnEditarManut").disabled = !selManut;
+    $("btnExcluirManut").disabled = !selManut;
+}
+
+function trocarAba(aba) {
+    abaManut = aba;
+    selManut = null;
+    renderManut();
+}
+
+function opcoesEquipamentos() {
+    return [...equipamentos]
+        .sort((a, b) => String(a.nome).localeCompare(String(b.nome), "pt-BR"))
+        .map(e => ({ valor: e.nome, texto: e.setor ? `${e.nome} — ${e.setor}` : e.nome }));
+}
+
+function atualizarCampoFrequencia() {
+    const preventiva = normalizarTexto($("novoTipo").value).includes("preventiva");
+    $("campoFrequencia").hidden = !preventiva && !$("novoFrequencia").value;
+}
+
+function abrirModalManut(row = null) {
+    editManut = row;
+    $("tituloModalManut").textContent = row ? "Editar manutenção" : "Nova manutenção";
+    mostrarErroForm("erroManut", "");
+
+    preencherSelect($("novoEquipamento"), opcoesEquipamentos());
+    preencherSelect($("novoSetor"), listaSetores().map(s => ({ valor: s })));
+
+    if (row) {
+        $("novoManutencao").value = getManutencao(row) || "";
+        definirSelect($("novoEquipamento"), getEquipamento(row));
+        definirSelect($("novoSetor"), getSetor(row));
+        definirSelect($("novoTipo"), getTipo(row));
+        definirSelect($("novoFalha"), getFalha(row));
+        definirSelect($("novoFrequencia"), getFrequencia(row));
+        definirSelect($("novoEstado"), estaConcluida(row) ? "Concluído" : "Pendente");
+        $("novoDataCriacao").value = formatarDataInput(getDataCriacao(row));
+        $("novoHoraInicio").value = formatarDataHoraInput(getHoraInicio(row));
+        $("novoHoraConclusao").value = formatarDataHoraInput(conclusaoDe(row));
+    } else {
+        $("formManut").reset();
+        $("novoEquipamento").value = "";
+        $("novoSetor").value = "";
+        $("novoEstado").value = "Pendente";
+        $("novoDataCriacao").value = formatarDataInput(new Date());
+    }
+    atualizarCampoFrequencia();
+    abrirModal("modalManut");
+    $("novoManutencao").focus();
+}
+
+function salvarManut(e) {
+    e.preventDefault();
+    const v = id => $(id).value;
+    const estado = v("novoEstado") || "Pendente";
+    const criacao = v("novoDataCriacao") ? excelDateToJSDate(v("novoDataCriacao")) : new Date();
+    const inicio = v("novoHoraInicio") ? excelDateToJSDate(v("novoHoraInicio")) : null;
+    const conclusao = v("novoHoraConclusao") ? excelDateToJSDate(v("novoHoraConclusao")) : null;
+
+    let erro = "";
+    if (!v("novoEquipamento")) erro = "Escolha o equipamento.";
+    else if (!criacao) erro = "A data de criação é inválida.";
+    else if (v("novoHoraInicio") && !inicio) erro = "A data de início é inválida.";
+    else if (v("novoHoraConclusao") && !conclusao) erro = "A data de conclusão é inválida.";
+    else if (inicio && conclusao && conclusao < inicio) erro = "A conclusão não pode ser antes do início.";
+    else if (estado === "Concluído" && (!inicio || !conclusao)) erro = "Para marcar como Concluído, preencha o início e a conclusão.";
+    if (erro) return mostrarErroForm("erroManut", erro);
+
+    const campos = {
+        criacao,
+        inicio: inicio || "",
+        conclusao: conclusao || "",
+        descricao: v("novoManutencao").trim(),
+        equipamento: v("novoEquipamento"),
+        setor: v("novoSetor"),
+        tipo: v("novoTipo"),
+        falha: v("novoFalha"),
+        frequencia: v("novoFrequencia"),
+        estado
+    };
+
+    if (editManut && dados.includes(editManut)) {
+        aplicarCampos(editManut, campos);
+        toast("Manutenção atualizada.");
+    } else {
+        dados.push({
+            "Data de Criação": campos.criacao,
+            "Hora de Início": campos.inicio,
+            "Hora de Conclusão": campos.conclusao,
+            "Manutenção": campos.descricao,
+            "Equipamento": campos.equipamento,
+            "Setor": campos.setor,
+            "Tipo de Manutenção": campos.tipo,
+            "Frequencia": campos.frequencia,
+            "Tipo de Falha": campos.falha,
+            "Estado": campos.estado
+        });
+        toast("Manutenção criada.");
+    }
+    editManut = null;
+    selManut = null;
+    salvarDados();
+    fecharModal("modalManut");
+    atualizarTudo();
+}
+
+function excluirManut() {
+    if (!selManut) return;
+    const desc = getManutencao(selManut) || getEquipamento(selManut) || "esta manutenção";
+    if (!confirm(`Excluir "${desc}"?\nEssa ação não pode ser desfeita.`)) return;
+    const i = dados.indexOf(selManut);
+    if (i !== -1) dados.splice(i, 1);
+    selManut = null;
+    salvarDados();
+    atualizarTudo();
+    toast("Manutenção excluída.");
+}
+
+/* ============================================================
+   ESTOQUE
+   ============================================================ */
+const COLS_ESTOQUE = [
+    { key: "nome", label: "Item", val: i => i.nome, cls: "col-desc" },
+    { key: "serie", label: "Número de série", val: i => i.serie },
+    { key: "equipamento", label: "Equipamento", val: i => i.equipamento },
+    { key: "local", label: "Local", val: i => i.local },
+    {
+        key: "quantidade", label: "Quantidade", cls: "num", html: true,
+        val: i => Number(i.quantidade) > 0 ? escaparHtml(i.quantidade) : '<span class="badge badge-erro">0 · sem estoque</span>',
+        texto: i => Number(i.quantidade) > 0 ? String(i.quantidade) : "0 sem estoque",
+        sort: i => Number(i.quantidade) || 0
+    }
+];
+
+function renderEstoque() {
+    const lista = filtrarBusca(estoque, COLS_ESTOQUE, busca.estoque);
+    if (selItem && !lista.includes(selItem)) selItem = null;
+    renderTabela({
+        tabela: "tabelaEstoque",
+        colunas: COLS_ESTOQUE,
+        linhas: lista,
+        ordem: ordem.estoque,
+        selecionado: selItem,
+        aoSelecionar: i => { selItem = i; atualizarBotoesEstoque(); },
+        aoAbrir: i => abrirModalItem(i),
+        aoOrdenar: col => { alternarOrdem(ordem.estoque, col); renderEstoque(); },
+        vazio: busca.estoque ? "Nenhum item encontrado." : "Nenhuma peça cadastrada. Use “+ Novo item”."
+    });
+    atualizarBotoesEstoque();
+}
+
+function atualizarBotoesEstoque() {
+    $("btnEditarItem").disabled = !selItem;
+    $("btnExcluirItem").disabled = !selItem;
+}
+
+function abrirModalItem(item = null) {
+    editItem = item;
+    $("tituloModalItem").textContent = item ? "Editar item" : "Novo item";
+    mostrarErroForm("erroItem", "");
+    $("itemNome").value = item?.nome || "";
+    $("itemSerie").value = item?.serie || "";
+    $("itemEquip").value = item?.equipamento || "";
+    $("itemLocal").value = item?.local || "";
+    $("itemQtd").value = item ? (item.quantidade ?? 0) : "";
+    abrirModal("modalItem");
+    $("itemNome").focus();
+}
+
+function salvarItem(e) {
+    e.preventDefault();
+    const nome = $("itemNome").value.trim();
+    const qtdTexto = $("itemQtd").value;
+    const quantidade = Number(qtdTexto);
+    if (!nome) return mostrarErroForm("erroItem", "Informe o nome do item.");
+    if (qtdTexto === "" || !Number.isFinite(quantidade) || quantidade < 0) return mostrarErroForm("erroItem", "Informe uma quantidade válida (zero ou mais).");
+
+    const novo = {
+        nome,
+        serie: $("itemSerie").value.trim(),
+        equipamento: $("itemEquip").value.trim(),
+        local: $("itemLocal").value.trim(),
+        quantidade
+    };
+    const i = editItem ? estoque.indexOf(editItem) : -1;
+    if (i !== -1) { estoque[i] = novo; toast("Item atualizado."); }
+    else { estoque.push(novo); toast("Item adicionado."); }
+    editItem = null;
+    selItem = null;
+    salvarEstoque();
+    fecharModal("modalItem");
+    renderEstoque();
+}
+
+function excluirItem() {
+    if (!selItem) return;
+    if (!confirm(`Excluir o item "${selItem.nome}" do estoque?`)) return;
+    const i = estoque.indexOf(selItem);
+    if (i !== -1) estoque.splice(i, 1);
+    selItem = null;
+    salvarEstoque();
+    renderEstoque();
+    toast("Item excluído.");
+}
+
+/* ============================================================
+   EQUIPAMENTOS
+   ============================================================ */
+function contarManutencoes(nome) {
+    const n = normalizarTexto(nome);
+    return dados.filter(r => normalizarTexto(getEquipamento(r)) === n).length;
+}
+
+const COLS_EQUIP = [
+    { key: "nome", label: "Equipamento", val: e => e.nome },
+    { key: "setor", label: "Setor", val: e => e.setor },
+    { key: "manut", label: "Manutenções", cls: "num", val: e => String(contarManutencoes(e.nome)), sort: e => contarManutencoes(e.nome) }
+];
+
+function renderEquip() {
+    const lista = filtrarBusca(equipamentos, COLS_EQUIP.slice(0, 2), busca.equip);
+    if (selEquip && !lista.includes(selEquip)) selEquip = null;
+    renderTabela({
+        tabela: "tabelaEquipamentos",
+        colunas: COLS_EQUIP,
+        linhas: lista,
+        ordem: ordem.equipamentos,
+        selecionado: selEquip,
+        aoSelecionar: e => { selEquip = e; atualizarBotoesEquip(); },
+        aoAbrir: e => abrirModalEquip(e),
+        aoOrdenar: col => { alternarOrdem(ordem.equipamentos, col); renderEquip(); },
+        vazio: busca.equip ? "Nenhum equipamento encontrado." : "Nenhum equipamento cadastrado. Use “+ Novo equipamento”."
+    });
+    atualizarBotoesEquip();
+}
+
+function atualizarBotoesEquip() {
+    $("btnEditarEquip").disabled = !selEquip;
+    $("btnExcluirEquip").disabled = !selEquip;
+}
+
+function abrirModalEquip(eq = null) {
+    editEquip = eq;
+    $("tituloModalEquip").textContent = eq ? "Editar equipamento" : "Novo equipamento";
+    mostrarErroForm("erroEquip", "");
+    $("equipNome").value = eq?.nome || "";
+    $("equipSetor").value = eq?.setor || "";
+    abrirModal("modalEquip");
+    $("equipNome").focus();
+}
+
+function salvarEquip(e) {
+    e.preventDefault();
+    const nome = $("equipNome").value.trim();
+    const setor = $("equipSetor").value.trim();
+    if (!nome || !setor) return mostrarErroForm("erroEquip", "Preencha o nome e o setor.");
+    const repetido = equipamentos.some(x => x !== editEquip && normalizarTexto(x.nome) === normalizarTexto(nome));
+    if (repetido) return mostrarErroForm("erroEquip", "Já existe um equipamento com esse nome.");
+
+    const i = editEquip ? equipamentos.indexOf(editEquip) : -1;
+    if (i !== -1) { equipamentos[i] = { nome, setor }; toast("Equipamento atualizado."); }
+    else { equipamentos.push({ nome, setor }); toast("Equipamento adicionado."); }
+    editEquip = null;
+    selEquip = null;
+    salvarEquipamentos();
+    fecharModal("modalEquip");
+    atualizarListasAuxiliares();
+    renderEquip();
+}
+
+function excluirEquip() {
+    if (!selEquip) return;
+    if (!confirm(`Excluir o equipamento "${selEquip.nome}"?\nAs manutenções já registradas não são apagadas.`)) return;
+    const i = equipamentos.indexOf(selEquip);
+    if (i !== -1) equipamentos.splice(i, 1);
+    selEquip = null;
+    salvarEquipamentos();
+    atualizarListasAuxiliares();
+    renderEquip();
+    toast("Equipamento excluído.");
+}
+
+/* ============================================================
+   DASHBOARD
+   ============================================================ */
+if (window.Chart) {
+    Chart.defaults.animation = false;
+    Chart.defaults.color = "#64748b";
+    Chart.defaults.font.family = '"Segoe UI", system-ui, -apple-system, Roboto, Arial, sans-serif';
+    Chart.defaults.plugins.title.align = "start";
+    Chart.defaults.plugins.title.color = "#1e293b";
+    Chart.defaults.plugins.title.font = { size: 14, weight: "600" };
+    Chart.defaults.plugins.title.padding = { top: 0, bottom: 14 };
+    // Mensagem no lugar de um gráfico vazio.
+    Chart.register({
+        id: "semDados",
+        afterDraw(chart) {
+            const ds = chart.data.datasets[0];
+            if (ds && ds.data.some(v => v > 0)) return;
+            const { ctx, chartArea: a } = chart;
+            if (!a) return;
+            ctx.save();
+            ctx.fillStyle = "#94a3b8";
+            ctx.font = "14px " + Chart.defaults.font.family;
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.fillText("Sem dados no período", (a.left + a.right) / 2, (a.top + a.bottom) / 2);
+            ctx.restore();
+        }
+    });
+}
+
+function datasDosDados(lista = dados) {
+    return lista.map(r => excelDateToJSDate(getData(r)));
+}
+
+function preencherOpcoesFiltro(id, valores, rotulo, preferido) {
+    const select = $(id);
+    const atual = select.value;
+    select.replaceChildren(...valores.map(v => new Option(rotulo(v), v)));
+    if (!valores.length) return;
+    if (atual !== "" && valores.includes(Number(atual))) select.value = atual;
+    else select.value = preferido(valores);
+}
+
+function preencherFiltroAno() {
+    const anos = [...new Set(datasDosDados().filter(Boolean).map(d => d.getFullYear()))].sort((a, b) => a - b);
+    preencherOpcoesFiltro("anoFiltro", anos, String, v => Math.max(...v));
+}
+
+function preencherFiltroMes() {
+    const ano = $("anoFiltro").value;
+    const meses = [...new Set(datasDosDados().filter(d => d && (!ano || d.getFullYear() == ano)).map(d => d.getMonth()))].sort((a, b) => a - b);
+    const hoje = new Date();
+    preencherOpcoesFiltro("mesFiltro", meses, m => MESES[m], v => (ano == hoje.getFullYear() && v.includes(hoje.getMonth())) ? hoje.getMonth() : v[v.length - 1]);
+}
+
+function preencherFiltroDia() {
+    const ano = $("anoFiltro").value, mes = $("mesFiltro").value;
+    const dias = [...new Set(datasDosDados().filter(d => d && (!ano || d.getFullYear() == ano) && (mes === "" || d.getMonth() == mes)).map(d => d.getDate()))].sort((a, b) => a - b);
+    preencherOpcoesFiltro("diaFiltro", dias, d => dois(d), v => v[v.length - 1]);
 }
 
 function atualizarFiltrosDashboard() {
     preencherFiltroMes();
     preencherFiltroDia();
-    controlarFiltrosVisuais();
+    const tipo = $("tipoVisualizacao").value;
+    $("campoMes").hidden = tipo === "ano";
+    $("campoDia").hidden = tipo !== "dia";
     aplicarFiltrosDashboard();
 }
 
-function preencherFiltroMes() {
-    let ano = document.getElementById("anoFiltro").value;
-    let selectMes = document.getElementById("mesFiltro");
-    let mesAtualSelecionado = selectMes.value;
-
-    let meses = new Set();
-    let nomesMeses = ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"];
-
-    dadosOriginais.forEach(row => {
-        let d = excelDateToJSDate(getData(row));
-        if (!d) return;
-        if (ano && d.getFullYear() != ano) return;
-
-        meses.add(d.getMonth());
-    });
-
-    selectMes.innerHTML = "";
-
-    let mesesArray = Array.from(meses).sort((a,b) => a-b);
-
-    mesesArray.forEach(m => {
-        let option = document.createElement("option");
-        option.value = m;
-        option.textContent = nomesMeses[m];
-        selectMes.appendChild(option);
-    });
-
-    if (mesesArray.length > 0) {
-        if (mesAtualSelecionado !== "" && meses.has(Number(mesAtualSelecionado))) {
-            selectMes.value = mesAtualSelecionado;
-        } else {
-            selectMes.value = mesesArray[0];
-        }
-    }
-}
-
-function preencherFiltroDia() {
-    let ano = document.getElementById("anoFiltro").value;
-    let mes = document.getElementById("mesFiltro").value;
-    let selectDia = document.getElementById("diaFiltro");
-    let diaAtualSelecionado = selectDia.value;
-
-    let dias = new Set();
-
-    dadosOriginais.forEach(row => {
-        let d = excelDateToJSDate(getData(row));
-        if (!d) return;
-        if (ano && d.getFullYear() != ano) return;
-        if (mes !== "" && d.getMonth() != mes) return;
-
-        dias.add(d.getDate());
-    });
-
-    selectDia.innerHTML = "";
-
-    let diasArray = Array.from(dias).sort((a,b) => a-b);
-
-    diasArray.forEach(dia => {
-        let option = document.createElement("option");
-        option.value = dia;
-        option.textContent = String(dia).padStart(2, "0");
-        selectDia.appendChild(option);
-    });
-
-    if (diasArray.length > 0) {
-        if (diaAtualSelecionado !== "" && dias.has(Number(diaAtualSelecionado))) {
-            selectDia.value = diaAtualSelecionado;
-        } else {
-            selectDia.value = diasArray[0];
-        }
-    }
-}
-
-function controlarFiltrosVisuais() {
-    let tipo = document.getElementById("tipoVisualizacao").value;
-    let mesFiltro = document.getElementById("mesFiltro");
-    let diaFiltro = document.getElementById("diaFiltro");
-
-    mesFiltro.disabled = tipo === "ano";
-    diaFiltro.disabled = tipo !== "dia";
-}
-
 function aplicarFiltrosDashboard() {
-    let tipoVisualizacao = document.getElementById("tipoVisualizacao").value;
-    let ano = document.getElementById("anoFiltro").value;
-    let mes = document.getElementById("mesFiltro").value;
-    let dia = document.getElementById("diaFiltro").value;
-
-    let filtrados = dadosOriginais.filter(row => {
-        let d = excelDateToJSDate(getData(row));
+    const tipo = $("tipoVisualizacao").value;
+    const ano = $("anoFiltro").value, mes = $("mesFiltro").value, dia = $("diaFiltro").value;
+    const filtrados = dados.filter(row => {
+        const d = excelDateToJSDate(getData(row));
         if (!d) return false;
-
         if (ano && d.getFullYear() != ano) return false;
-
-        if ((tipoVisualizacao === "mes" || tipoVisualizacao === "dia") && mes !== "" && d.getMonth() != mes) return false;
-
-        if (tipoVisualizacao === "dia" && dia !== "" && d.getDate() != dia) return false;
-
+        if (tipo !== "ano" && mes !== "" && d.getMonth() != mes) return false;
+        if (tipo === "dia" && dia !== "" && d.getDate() != dia) return false;
         return true;
     });
-
-    processarDashboard(filtrados, tipoVisualizacao);
+    processarDashboard(filtrados, tipo);
 }
 
-/* DASHBOARD */
-function processarDashboard(data, tipoVisualizacao) {
-    destroyCharts();
+function processarDashboard(lista, tipo) {
+    const vazio = dados.length === 0;
+    $("dashVazio").hidden = !vazio;
+    $("dashConteudo").hidden = vazio;
+    charts.forEach(c => c.destroy());
+    charts = [];
+    if (vazio) return;
 
-    let tipo = {};
-    let falha = {};
-    let setor = {};
-    let corretivasPorEquipamento = {};
-    let graficoPrincipal = {};
-    let concluidas = 0;
-    let pendentes = 0;
-    let totalMinutosParagem = 0;
-    let paragensValidas = 0;
+    const contar = (obj, chave) => { obj[chave] = (obj[chave] || 0) + 1; };
+    const tipos = {}, falhas = {}, setores = {}, corretivas = {};
+    let concluidas = 0, pendentes = 0, totalMin = 0, comDuracao = 0;
 
-    let nomesMeses = ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"];
-
-    if (tipoVisualizacao === "ano") {
-        nomesMeses.forEach(m => graficoPrincipal[m] = 0);
+    // Eixo completo do período, inclusive os dias/horas sem manutenção.
+    const ano = Number($("anoFiltro").value), mes = Number($("mesFiltro").value);
+    let rotulos, titulos, indice, tituloGrafico;
+    if (tipo === "ano") {
+        rotulos = MESES;
+        titulos = MESES.map((m, i) => `${m}/${ano}`);
+        indice = d => d.getMonth();
+        tituloGrafico = "Manutenções por mês";
+    } else if (tipo === "mes") {
+        const n = new Date(ano, mes + 1, 0).getDate();
+        rotulos = Array.from({ length: n }, (_, i) => dois(i + 1));
+        titulos = rotulos.map((r, i) => `${r}/${dois(mes + 1)} (${DIAS_SEMANA[new Date(ano, mes, i + 1).getDay()]})`);
+        indice = d => d.getDate() - 1;
+        tituloGrafico = `Manutenções por dia — ${MESES[mes]}/${ano}`;
+    } else {
+        rotulos = Array.from({ length: 24 }, (_, h) => `${dois(h)}h`);
+        titulos = rotulos.map(r => `${r} – ${r.replace("h", "")}:59`);
+        indice = d => d.getHours();
+        tituloGrafico = "Manutenções por hora";
     }
+    const serie = rotulos.map(() => 0);
 
-    data.forEach(row => {
-        let t = getTipo(row) || "Outro";
-        let f = getFalha(row) || "Outro";
-        let s = getSetor(row) || "Outro";
+    lista.forEach(row => {
+        const t = getTipo(row) || "Não informado";
+        contar(tipos, t);
+        contar(falhas, getFalha(row) || "Não informado");
+        contar(setores, getSetor(row) || "Não informado");
+        if (normalizarTexto(t).includes("corretiva")) contar(corretivas, getEquipamento(row) || "Não informado");
 
-        let d = excelDateToJSDate(getData(row));
-
-        tipo[t] = (tipo[t] || 0) + 1;
-        falha[f] = (falha[f] || 0) + 1;
-        setor[s] = (setor[s] || 0) + 1;
-
-        if (normalizarTexto(t).includes("corretiva")) {
-            let equipamento = getEquipamento(row) || "Outro";
-            corretivasPorEquipamento[equipamento] = (corretivasPorEquipamento[equipamento] || 0) + 1;
-        }
-
-        if (d) {
-            let chave = "";
-
-            if (tipoVisualizacao === "ano") {
-                chave = nomesMeses[d.getMonth()];
-            }
-
-            if (tipoVisualizacao === "mes") {
-                chave = `${String(d.getDate()).padStart(2, "0")}/${nomeDiaSemana(d)}`;
-            }
-
-            if (tipoVisualizacao === "dia") {
-                chave = formatarHora(d);
-            }
-
-            graficoPrincipal[chave] = (graficoPrincipal[chave] || 0) + 1;
-        }
+        const d = excelDateToJSDate(getData(row));
+        if (d) serie[indice(d)]++;
 
         if (estaConcluida(row)) {
             concluidas++;
-
-            let minutosParagem = calcularMinutosEntre(getHoraInicio(row) || getData(row), getHoraConclusao(row) || getDataConclusao(row));
-            if (minutosParagem !== null) {
-                totalMinutosParagem += minutosParagem;
-                paragensValidas++;
-            }
+            const m = duracaoMin(row);
+            if (m !== null) { totalMin += m; comDuracao++; }
         } else {
             pendentes++;
         }
     });
 
-    let mediaMinutosParagem = paragensValidas > 0
-        ? Math.round(totalMinutosParagem / paragensValidas)
-        : 0;
+    $("concluidas").textContent = concluidas;
+    $("pendentes").textContent = pendentes;
+    $("tempoResposta").textContent = formatarDuracao(comDuracao ? Math.round(totalMin / comDuracao) : 0);
+    atualizarMeta(lista, tipo, concluidas);
 
-    document.getElementById("concluidas").innerText = concluidas;
-    document.getElementById("pendentes").innerText = pendentes;
-    document.getElementById("tempoResposta").innerText = formatarDuracao(mediaMinutosParagem);
-
-    let tituloGrafico = "Manutenções por Mês";
-
-    if (tipoVisualizacao === "mes") {
-        tituloGrafico = "Manutenções por Dia";
+    if (!window.Chart) {
+        toast("Os gráficos não carregaram (sem internet?). Os números continuam corretos.", "erro");
+        return;
     }
-
-    if (tipoVisualizacao === "dia") {
-        tituloGrafico = "Manutenções por Hora";
-    }
-
-    charts.push(criarBarraPrincipal("porDia", graficoPrincipal, tituloGrafico));
-    charts.push(criarPizza("tipoIntervencao", tipo, "Tipos de Intervenções"));
-    charts.push(criarPizza("tipoFalha", falha, "Tipos de Falhas"));
-    charts.push(criarBarra("setor", setor, "Manutenção por Setor"));
-
-    charts.push(criarBarra("corretivaEquipamento", corretivasPorEquipamento, "Manutenção Corretiva por Equipamento"));
-
-    atualizarLoadingMeta(data, tipoVisualizacao, concluidas);
+    charts.push(
+        criarGraficoPrincipal("porPeriodo", rotulos, serie, titulos, tituloGrafico),
+        criarRosca("tipoIntervencao", tipos, "Tipos de intervenção"),
+        criarRosca("tipoFalha", falhas, "Tipos de falha"),
+        criarBarras("setor", setores, "Manutenções por setor"),
+        criarBarras("corretivaEquipamento", corretivas, "Corretivas por equipamento (top 10)", { horizontal: true, top: 10 })
+    );
 }
 
-/* GRÁFICOS */
-function criarPizza(id, dados, titulo) {
-
-    return new Chart(document.getElementById(id), {
-        type: "doughnut",
-        data: {
-            labels: Object.keys(dados),
-            datasets: [{
-                data: Object.values(dados),
-                backgroundColor: [
-                    "#1685f8", "#08c991", "#ffa629", "#f04f52",
-                    "#65adf8", "#34c9b1", "#a7d867", "#8b9aad"
-                ]
-            }]
-        },
-        options: {
-            responsive: true,
-            maintainAspectRatio: false,
-            plugins: {
-                title: {
-                    display: true,
-                    text: titulo
-                },
-                legend: { display: false },
-
-                datalabels: {
-                    color: "#fff",
-                    font: {
-                        weight: "bold",
-                        size: 14
-                    },
-                    formatter: (value, context) => {
-
-                        let total = context.dataset.data.reduce((a, b) => a + b, 0);
-
-                        let percent = (value / total * 100).toFixed(1) + "%";
-
-                        return percent;
-                    }
-                }
-            },
-            cutout: "58%"
-        },
-        plugins: [ChartDataLabels]
-    });
+function eixoContagem() {
+    return { beginAtZero: true, ticks: { precision: 0 }, grid: { color: "#eef2f7" }, border: { display: false } };
 }
 
-function criarBarra(id, dados, titulo) {
-    return new Chart(document.getElementById(id), {
+function criarGraficoPrincipal(id, rotulos, valores, titulos, titulo) {
+    return new Chart($(id), {
         type: "bar",
-        data: {
-            labels: Object.keys(dados),
-            datasets: [{
-                data: Object.values(dados),
-                backgroundColor: [
-                    "#1685f8", "#08c991", "#ffa629", "#f04f52",
-                    "#65adf8", "#34c9b1", "#a7d867", "#8b9aad"
-                ]
-            }]
-        },
-        options: {
-            responsive: true,
-            maintainAspectRatio: false,
-            plugins: {
-                legend: { display: false },
-                title: { display: true, text: titulo }
-            },
-            scales: {
-                y: {
-                    beginAtZero: true,
-                    ticks: {
-                        precision: 0,
-                        stepSize: 1
-                    }
-                }
-            }
-        }
-    });
-}
-
-function criarBarraPrincipal(id, dados, titulo) {
-    
-let labels = Object.keys(dados);
-
-labels.sort((a, b) => {
-
-    // ✅ para "dia" e "mês"
-    let diaA = parseInt(a.split("/")[0]);
-    let diaB = parseInt(b.split("/")[0]);
-
-    return diaA - diaB;
-});
-
-    return new Chart(document.getElementById(id), {
-        type: "line",
-        data: {
-            labels: labels,
-            datasets: [{
-                label: titulo,
-                data: labels.map(d => dados[d]),
-                borderColor: "#1685f8",
-                backgroundColor: "rgba(22, 133, 248, .12)",
-                pointBackgroundColor: "#1685f8",
-                pointBorderColor: "#fff",
-                pointBorderWidth: 2,
-                pointRadius: 3,
-                borderWidth: 2,
-                tension: .35,
-                fill: false
-            }]
-        },
+        data: { labels: rotulos, datasets: [{ label: "Manutenções", data: valores, backgroundColor: AZUL, borderRadius: 4, maxBarThickness: 46 }] },
         options: {
             responsive: true,
             maintainAspectRatio: false,
             plugins: {
                 title: { display: true, text: titulo },
-                legend: { display: false }
+                legend: { display: false },
+                tooltip: { callbacks: { title: itens => titulos[itens[0].dataIndex] } }
             },
-            scales: {
-                y: {
-                    beginAtZero: true,
-                    ticks: {
-                        precision: 0,
-                        stepSize: 1
+            scales: { y: eixoContagem(), x: { grid: { display: false } } }
+        }
+    });
+}
+
+function criarRosca(id, obj, titulo) {
+    const entradas = Object.entries(obj).sort((a, b) => b[1] - a[1]);
+    const total = entradas.reduce((s, e) => s + e[1], 0);
+    const pct = v => total ? Math.round(v / total * 100) : 0;
+    return new Chart($(id), {
+        type: "doughnut",
+        data: {
+            labels: entradas.map(e => e[0]),
+            datasets: [{ data: entradas.map(e => e[1]), backgroundColor: CORES, borderColor: "#fff", borderWidth: 2 }]
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            cutout: "58%",
+            plugins: {
+                title: { display: true, text: titulo },
+                legend: {
+                    // Legenda ao lado quando o cartão é largo; embaixo quando é estreito.
+                    position: ($(id).parentElement.clientWidth || 0) > 440 ? "right" : "bottom",
+                    labels: {
+                        usePointStyle: true,
+                        pointStyle: "rectRounded",
+                        padding: 10,
+                        generateLabels(chart) {
+                            const base = Chart.overrides.doughnut.plugins.legend.labels.generateLabels(chart);
+                            return base.map(l => ({ ...l, text: `${l.text}  ${entradas[l.index][1]} (${pct(entradas[l.index][1])}%)` }));
+                        }
                     }
+                },
+                tooltip: { callbacks: { label: c => ` ${c.label}: ${c.raw} (${pct(c.raw)}%)` } },
+                datalabels: {
+                    color: "#fff",
+                    font: { weight: "700", size: 12 },
+                    formatter: v => pct(v) >= 7 ? pct(v) + "%" : ""
                 }
             }
+        },
+        plugins: window.ChartDataLabels ? [ChartDataLabels] : []
+    });
+}
+
+function criarBarras(id, obj, titulo, { horizontal = false, top = 0 } = {}) {
+    let entradas = Object.entries(obj).sort((a, b) => b[1] - a[1]);
+    if (top) entradas = entradas.slice(0, top);
+    const valor = horizontal ? "x" : "y", categoria = horizontal ? "y" : "x";
+    return new Chart($(id), {
+        type: "bar",
+        data: {
+            labels: entradas.map(e => e[0]),
+            datasets: [{ label: "Manutenções", data: entradas.map(e => e[1]), backgroundColor: AZUL, borderRadius: 4, maxBarThickness: 36 }]
+        },
+        options: {
+            indexAxis: horizontal ? "y" : "x",
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: { title: { display: true, text: titulo }, legend: { display: false } },
+            scales: { [valor]: eixoContagem(), [categoria]: { grid: { display: false } } }
         }
     });
 }
-/* META EM LOADING */
-function obterDadosDoMesSelecionado() {
-    let ano = document.getElementById("anoFiltro").value;
-    let mes = document.getElementById("mesFiltro").value;
 
-    return dadosOriginais.filter(row => {
-        let d = excelDateToJSDate(getData(row));
-        if (!d) return false;
-
-        if (ano && d.getFullYear() != ano) return false;
-        if (mes !== "" && d.getMonth() != mes) return false;
-
-        return true;
-    });
-}
-
-function atualizarLoadingMeta(dataFiltrada, tipoVisualizacao, concluidasFiltradas) {
-    let percentual = Math.min(100, Math.max(0, Number(document.getElementById("percentualMeta").value) || 0));
-
-    let totalReferencia = 0;
-    let concluidasReferencia = 0;
-    let descricaoMeta = "";
-
-    if (tipoVisualizacao === "ano") {
-        totalReferencia = dataFiltrada.length;
-        concluidasReferencia = concluidasFiltradas;
-        descricaoMeta = "Meta anual";
-    }
-
-    if (tipoVisualizacao === "mes") {
-        totalReferencia = dataFiltrada.length;
-        concluidasReferencia = concluidasFiltradas;
-        descricaoMeta = "Meta mensal";
-    }
-
-    if (tipoVisualizacao === "dia") {
-        let dadosMes = obterDadosDoMesSelecionado();
-
-        totalReferencia = dadosMes.length;
-        concluidasReferencia = dadosMes.filter(row => estaConcluida(row)).length;
-        descricaoMeta = "Meta mensal";
-    }
-
-    let metaReferencia = Math.round((totalReferencia * percentual) / 100);
-
-    let progresso = 0;
-
-    if (metaReferencia > 0) {
-        progresso = Math.round((concluidasReferencia / metaReferencia) * 100);
-    } else {
-        progresso = totalReferencia === 0 ? 0 : 100;
-    }
-
-    if (progresso > 100) progresso = 100;
-
-    let falta = Math.max(0, 100 - progresso);
-
-    document.getElementById("metaTexto").innerText =
-        `${descricaoMeta}: ${metaReferencia} | Concluídas: ${concluidasReferencia}`;
-
-    document.getElementById("metaProgressBar").style.width = `${progresso}%`;
-
-    if (falta === 0) {
-        document.getElementById("metaProgressText").innerText = `Meta atingida`;
-        document.getElementById("metaProgressText").style.color = "#28a745";
-    } else {
-        document.getElementById("metaProgressText").innerText = `Faltam ${falta}% para atingir a meta`;
-        document.getElementById("metaProgressText").style.color = "#dc3545";
-    }
-}
-/* PROCURAR */
-function procurarManutencao() {
-    termoProcuraAtivo = document.getElementById("campoProcura").value;
-    atualizarListaManutencao();
-}
-/* VERIFICAR PROCURA DA LISTA */
-function passaFiltrosLista(row) {
-    let procura = normalizarTexto(termoProcuraAtivo);
-
-    let valores = {
-        data: formatarData(getData(row)),
-        inicio: formatarDataHora(getHoraInicio(row)),
-        fim: formatarDataHora(getHoraConclusao(row)),
-        equipamento: getEquipamento(row) || "",
-        setor: getSetor(row) || "",
-        tipo: getTipo(row) || "",
-        falha: getFalha(row) || "",
-        estado: getEstado(row) || "",
-        conclusao: formatarData(getDataConclusao(row))
-    };
-
-    if (procura) {
-        let textoLinha = normalizarTexto(Object.values(valores).join(" "));
-        if (!textoLinha.includes(procura)) return false;
-    }
-
-    return true;
-}
-/* ORDENAÇÃO DA LISTA */
-function ordenarLista(coluna) {
-    if (ordenacaoAtual.coluna === coluna) {
-        ordenacaoAtual.direcao = ordenacaoAtual.direcao === "asc" ? "desc" : "asc";
-    } else {
-        ordenacaoAtual.coluna = coluna;
-        ordenacaoAtual.direcao = (coluna === "insercao" || coluna === "conclusao") ? "desc" : "asc";
-    }
-
-    atualizarListaManutencao();
-    atualizarHistoricoManutencao();
-}
-
-function valorOrdenacao(row, coluna) {
-    if (coluna === "criacao") return dataOrdenacao(getDataCriacao(row));
-    if (coluna === "insercao") return dataOrdenacao(getHoraInicio(row));
-    if (coluna === "conclusao") return dataOrdenacao(getHoraConclusao(row) || getDataConclusao(row));
-    if (coluna === "manutencao") return normalizarTexto(getManutencao(row));
-    if (coluna === "equipamento") return normalizarTexto(getEquipamento(row));
-    if (coluna === "setor") return normalizarTexto(getSetor(row));
-    if (coluna === "tipo") return normalizarTexto(getTipo(row));
-    if (coluna === "falha") return normalizarTexto(getFalha(row));
-    if (coluna === "estado") return normalizarTexto(getEstado(row));
-
-    return "";
-}
-
-function dataOrdenacao(valor) {
-    const data = excelDateToJSDate(valor);
-    if (data instanceof Date && !Number.isNaN(data.getTime())) return data.getTime();
-    const parseada = new Date(valor);
-    return Number.isNaN(parseada.getTime()) ? 0 : parseada.getTime();
-}
-
-function alternarOrdenacao(estado, coluna) {
-    if (estado.coluna === coluna) {
-        estado.direcao = estado.direcao === "asc" ? "desc" : "asc";
-    } else {
-        estado.coluna = coluna;
-        estado.direcao = "asc";
-    }
-}
-
-function compararValores(a, b, direcao) {
-    let resultado;
-    if (typeof a === "number" && typeof b === "number") {
-        resultado = a - b;
-    } else {
-        resultado = String(a ?? "").localeCompare(String(b ?? ""), "pt", { numeric: true, sensitivity: "base" });
-    }
-    return direcao === "asc" ? resultado : -resultado;
-}
-
-function ordenarEstoque(coluna) {
-    alternarOrdenacao(ordenacaoEstoque, coluna);
-    atualizarTabelaEstoque();
-}
-
-function ordenarEquipamentosPorColuna(coluna) {
-    alternarOrdenacao(ordenacaoEquipamentos, coluna);
-    atualizarTabelaEquipamentos();
-}
-
-function ordenarItens(lista) {
-    if (!ordenacaoAtual.coluna) return lista;
-
-    return lista.sort((a, b) => {
-        let va = valorOrdenacao(a.row, ordenacaoAtual.coluna);
-        let vb = valorOrdenacao(b.row, ordenacaoAtual.coluna);
-
-        return compararValores(va, vb, ordenacaoAtual.direcao);
-    });
-}
-
-function aplicarCorAtraso(tr, row) {
-    if (estaConcluida(row)) return;
-
-    let dias = diferencaDias(getData(row), new Date());
-
-    if (dias > 15) {
-        tr.classList.add("linha-vermelha");
-        return;
-    }
-
-    if (dias > 7) {
-        tr.classList.add("linha-laranja");
-        return;
-    }
-
-    if (dias >= 2) {
-        tr.classList.add("linha-amarela");
-    }
-}
-
-function adicionarCelulaTexto(tr, valor) {
-    const td = document.createElement("td");
-    td.textContent = valor === null || valor === undefined ? "" : String(valor);
-    tr.appendChild(td);
-    return td;
-}
-
-function criarLinhaTabela(row, index) {
-    const tr = document.createElement("tr");
-    tr.classList.add("row-click");
-    tr.onclick = () => {
-        selecionado = row;
-        document.querySelectorAll("#tabelaManutencao tbody tr").forEach(r => r.classList.remove("linha-selecionada"));
-        tr.classList.add("linha-selecionada");
-        document.getElementById("btnEditar").style.display = "block";
-        document.getElementById("btnDeletar").style.display = "block";
-    };
-    aplicarCorAtraso(tr, row);
-    [formatarData(getDataCriacao(row)), formatarDataHora(getHoraInicio(row)), formatarDataHora(getHoraConclusao(row)), getManutencao(row), getEquipamento(row), getSetor(row), getTipo(row), getFalha(row), getEstado(row)].forEach(v => adicionarCelulaTexto(tr, v));
-    return tr;
-}
-/* LISTA MANUTENÇÕES PENDENTES */
-function atualizarListaManutencao() {
-    let tbody = document.querySelector("#tabelaManutencao tbody");
-    tbody.innerHTML = "";
-
-    let lista = dadosOriginais
-        .map((row, index) => ({ row, index }))
-        .filter(item => passaFiltrosLista(item.row))
-        .filter(item => !estaConcluida(item.row) || !getHoraInicio(item.row) || !getHoraConclusao(item.row));
-
-    lista = ordenarItens(lista);
-
-    lista.forEach(item => {
-        tbody.appendChild(criarLinhaTabela(item.row, item.index));
-    });
-}
-/* HISTÓRICO DE MANUTENÇÕES CONCLUÍDAS */
-function atualizarHistoricoManutencao() {
-
-    let tbody = document.querySelector("#tabelaHistorico tbody");
-    tbody.innerHTML = "";
-
-    let lista = dadosOriginais
-        .map((row, index) => ({ row, index }))
-
-        // ✅ filtrar concluídos
-        .filter(item => estaConcluida(item.row) && getHoraInicio(item.row) && getHoraConclusao(item.row));
-
-    // ✅ AQUI ESTÁ O QUE FALTAVA
-    lista = ordenarItens(lista);
-
-    lista.forEach(item => {
-
-        let row = item.row;
-
-        let tr = document.createElement("tr");
-
-        tr.onclick = () => {
-
-            selecionado = row;
-
-            document.querySelectorAll("#tabelaHistorico tbody tr")
-                .forEach(r => r.classList.remove("linha-selecionada"));
-
-            tr.classList.add("linha-selecionada");
-
-            document.getElementById("btnEditarHistorico").style.display = "block";
-            document.getElementById("btnDeletarHistorico").style.display = "block";
-
-            console.log("Selecionado histórico:", selecionado);
-        };
-
-        [formatarData(getDataCriacao(row)), formatarDataHora(getHoraInicio(row)), formatarDataHora(getHoraConclusao(row)), getManutencao(row), getEquipamento(row), getSetor(row), getTipo(row), getFalha(row), getEstado(row)].forEach(v => adicionarCelulaTexto(tr, v));
-
-        tbody.appendChild(tr);
-    });
-}
-
-function preencherSelect(id, lista, textoInicial) {
-    let select = document.getElementById(id);
-    select.innerHTML = "";
-
-    let opt = document.createElement("option");
-    opt.value = "";
-    opt.textContent = textoInicial;
-    select.appendChild(opt);
-
-    lista.sort().forEach(item => {
-        let option = document.createElement("option");
-        option.value = item;
-        option.textContent = item;
-        select.appendChild(option);
-    });
-}
-/* NOVA MANUTENÇÃO */
-function abrirNovaManutencao() {
-    if (paginaAtual !== "manutencao" && paginaAtual !== "historico") return;
-    document.getElementById("modalManutencao").style.display = "flex";
-    document.getElementById("painelManutencao").style.display = "flex";
-    atualizarDropdownEquipamentos();
-    atualizarDropdownSetores();
-}
-function guardarNovaManutencao() {
-    try {
-        const manutencao = document.getElementById("novoManutencao").value.trim();
-        const equipamentoNome = document.getElementById("novoEquipamento").value;
-        const setor = document.getElementById("novoSetor").value;
-        const tipo = document.getElementById("novoTipo").value;
-        const falha = document.getElementById("novoFalha")?.value || "";
-        const frequencia = document.getElementById("novoFrequencia").value;
-        const estado = document.getElementById("novoEstado").value || "Pendente";
-        const inicioTexto = document.getElementById("novoHoraInicio").value;
-        const conclusaoTexto = document.getElementById("novoHoraConclusao").value;
-        const criacaoTexto = document.getElementById("novoDataCriacao").value;
-        const criacao = criacaoTexto ? excelDateToJSDate(criacaoTexto) : new Date();
-        const inicio = inicioTexto ? excelDateToJSDate(inicioTexto) : null;
-        const conclusao = conclusaoTexto ? excelDateToJSDate(conclusaoTexto) : "";
-
-        if (!equipamentoNome) return mostrarMensagem("Selecione um equipamento");
-        if (!criacao) return mostrarMensagem("A data de criação é inválida");
-        if (inicioTexto && !inicio) return mostrarMensagem("A data de início é inválida");
-        if (conclusaoTexto && !conclusao) return mostrarMensagem("A data de conclusão é inválida");
-        if (conclusao && inicio && conclusao < inicio) return mostrarMensagem("A conclusão não pode ser anterior ao início");
-
-        const estadoFinal = inicio && conclusao ? estado : "Pendente";
-        const campos = {
-            "Data de Criação": criacao,
-            "Hora de Início": inicio || "",
-            "Hora de Conclusão": conclusao,
-            "Manutenção": manutencao,
-            "Equipamento": equipamentoNome,
-            "Setor": setor,
-            "Tipo de Manutenção": tipo,
-            "Frequencia": frequencia,
-            "Tipo de Falha": falha,
-            "Estado": estadoFinal
-        };
-        if (selecionado && dadosOriginais.includes(selecionado)) {
-            // Preserva colunas adicionais que existam no Excel.
-            Object.assign(selecionado, campos);
-            mostrarMensagem("Manutenção editada");
-        } else {
-            dadosOriginais.push(campos);
-            selecionado = null;
-            mostrarMensagem("Manutenção criada");
-        }
-        if (!guardarDadosLocalmente()) return;
-        guardarEstoque();
-        guardarEquipamentos();
-        preencherFiltroAno(dadosOriginais);
-        atualizarFiltrosDashboard();
-        atualizarListaManutencao();
-        atualizarHistoricoManutencao();
-        fecharPainelManutencao();
-        limparFormularioManutencao();
-        ["btnEditar", "btnDeletar", "btnEditarHistorico", "btnDeletarHistorico"].forEach(id => { const b=document.getElementById(id); if (b) b.style.display="none"; });
-    } catch (erro) {
-        console.error("Erro ao guardar manutenção:", erro);
-        mostrarMensagem("Erro ao guardar manutenção");
-    }
-}
-function concluirManutencao() {
-    const row = selecionado;
-    if (!row || !dadosOriginais.includes(row)) return mostrarMensagem("Selecione uma manutenção válida");
-    const inicio = excelDateToJSDate(getHoraInicio(row) || getData(row));
-    if (!inicio) return mostrarMensagem("Defina uma data de início válida antes de concluir");
-    const agora = new Date();
-    definirCampo(row, ["estado"], "Estado", "Concluído");
-    definirCampo(row, ["data de conclusao", "data de conclusão", "conclusao", "conclusão"], "Data de Conclusão", agora);
-    definirCampo(row, ["hora de conclusao", "hora de conclusão", "hora conclusao", "hora conclusão", "fim", "fim defeito", "hora final"], "Hora de Conclusão", agora);
-    if (normalizarTexto(getTipo(row)).includes("preventiva")) criarProximaPreventivaRecorrente(row);
-    guardarDadosLocalmente();
-    atualizarFiltrosDashboard();
-    atualizarListaManutencao();
-    atualizarHistoricoManutencao();
-    mostrarMensagem("Manutenção concluída. Exporte o Excel para criar uma cópia externa.");
-}
-function deletarSelecionado() {
-
-    if (!selecionado) {
-        return mostrarMensagem("Selecione uma manutenção");
-    }
-
-    if (!confirm("Deseja deletar esta manutenção?")) return;
-
-    let index = dadosOriginais.indexOf(selecionado);
-
-    if (index !== -1) {
-        dadosOriginais.splice(index, 1);
-    }
-
-    selecionado = null;
-
-    guardarDadosLocalmente();
-    atualizarListaManutencao();
-    atualizarHistoricoManutencao();
-
-    // esconder botões histórico
-    let btnE = document.getElementById("btnEditarHistorico");
-    let btnD = document.getElementById("btnDeletarHistorico");
-
-    if (btnE) btnE.style.display = "none";
-    if (btnD) btnD.style.display = "none";
-
-    mostrarMensagem("🗑️ Removido com sucesso");
-}
-/* EDITAR */
-function editarManutencao() {
-    const row = selecionado;
-    if (!row || !dadosOriginais.includes(row)) return mostrarMensagem("Selecione uma manutenção");
-    abrirNovaManutencao();
-    atualizarDropdownEquipamentos();
-    atualizarDropdownSetores();
-    document.getElementById("novoManutencao").value = getManutencao(row) || "";
-    document.getElementById("novoEquipamento").value = getEquipamento(row) || "";
-    document.getElementById("novoSetor").value = getSetor(row) || "";
-    document.getElementById("novoTipo").value = getTipo(row) || "";
-    document.getElementById("novoFalha").value = getFalha(row) || "";
-    document.getElementById("novoFrequencia").value = getFrequencia(row) || "";
-    document.getElementById("novoEstado").value = getEstado(row) || "Pendente";
-    document.getElementById("novoDataCriacao").value = formatarDataInput(getDataCriacao(row));
-    document.getElementById("novoHoraInicio").value = formatarDataHoraInput(getHoraInicio(row));
-    document.getElementById("novoHoraConclusao").value = formatarDataHoraInput(getHoraConclusao(row) || getDataConclusao(row));
-}
-/* LIMPAR */
-function limparFormularioManutencao() {
-
-    let ids = [
-        "novoManutencao",
-        "novoEquipamento",
-        "novoSetor",
-        "novoFalha",
-        "novoTipo",
-        "novoFrequencia",
-        "novoEstado",
-        "novoDataCriacao",
-        "novoHoraInicio",
-        "novoHoraConclusao"
-    ];
-
-    ids.forEach(id => {
-        let el = document.getElementById(id);
-        if (el) el.value = "";
-    });
-}
-
-
-function atualizarTabelaEstoque() {
-    const tbody = document.querySelector("#tabelaEstoque tbody");
-    if (!tbody) return;
-    tbody.replaceChildren();
-    const itensOrdenados = estoque.map((item, index) => ({ item, index }));
-    if (ordenacaoEstoque.coluna) {
-        itensOrdenados.sort((a, b) => compararValores(
-            a.item[ordenacaoEstoque.coluna], b.item[ordenacaoEstoque.coluna], ordenacaoEstoque.direcao
-        ));
-    }
-    itensOrdenados.forEach(({ item, index }) => {
-        const tr = document.createElement("tr");
-        tr.onclick = () => {
-            itemSelecionado = index;
-            tbody.querySelectorAll("tr").forEach(r => r.classList.remove("linha-selecionada"));
-            tr.classList.add("linha-selecionada");
-        };
-        [item.nome, item.serie, item.equipamento, item.local, item.quantidade].forEach(v => adicionarCelulaTexto(tr, v));
-        tbody.appendChild(tr);
-    });
-}
-function abrirNovoItem() {
-    itemSelecionado = null;
-    document.getElementById("itemNome").value = "";
-    document.getElementById("itemSerie").value = "";
-    document.getElementById("itemEquip").value = "";
-    document.getElementById("itemLocal").value = "";
-    document.getElementById("itemQtd").value = "";
-    mostrarPagina("novoItem");
-}
-
-function guardarItem(e) {
-    if (e) e.preventDefault();
-    const nome = document.getElementById("itemNome").value.trim();
-    const quantidadeTexto = document.getElementById("itemQtd").value;
-    const quantidade = Number(quantidadeTexto);
-    if (!nome) return mostrarMensagem("Indique o nome do item");
-    if (quantidadeTexto === "" || !Number.isFinite(quantidade) || quantidade < 0) return mostrarMensagem("Indique uma quantidade válida (zero ou superior)");
-    const novo = {
-        nome,
-        serie: document.getElementById("itemSerie").value.trim(),
-        equipamento: document.getElementById("itemEquip").value.trim(),
-        local: document.getElementById("itemLocal").value.trim(),
-        quantidade
-    };
-    if (itemSelecionado !== null && estoque[itemSelecionado]) {
-        estoque[itemSelecionado] = novo;
-        mostrarMensagem("Item editado");
-    } else {
-        estoque.push(novo);
-        mostrarMensagem("Item adicionado");
-    }
-    itemSelecionado = null;
-    guardarEstoque();
-    atualizarTabelaEstoque();
-    mostrarPagina("estoque");
-}
-
-function editarItem() {
-    if (itemSelecionado === null || !estoque[itemSelecionado]) return mostrarMensagem("Selecione um item");
-    const item = estoque[itemSelecionado];
-    document.getElementById("itemNome").value = item.nome || "";
-    document.getElementById("itemSerie").value = item.serie || "";
-    document.getElementById("itemEquip").value = item.equipamento || "";
-    document.getElementById("itemLocal").value = item.local || "";
-    document.getElementById("itemQtd").value = item.quantidade ?? 0;
-    mostrarPagina("novoItem");
-}
-
-function fecharModalItemFora(event) {
-    if (event.target.id === "novoItem") mostrarPagina("estoque");
-}
-function deletarItem() {
-
-    if (itemSelecionado === null)
-        return mostrarMensagem("Selecione um item");
-
-    if (!confirm("Deseja deletar este item?")) return;
-
-    estoque.splice(itemSelecionado, 1);
-
-    itemSelecionado = null;
-
-    guardarEstoque();
-    atualizarTabelaEstoque();
-    mostrarMensagem("Item removido");
-}
-// =============================
-// ✅ EXPORTAÇÃO AUTOMÁTICA EXCEL
-// =============================
-function exportarExcelAutomatico() {
-
-    let wb = XLSX.utils.book_new();
-
-    // ✅ MANUTENÇÃO
-    const dadosManutencaoExport = dadosOriginais.map(row => {
-        const copia = { ...row };
-        Object.keys(copia).forEach(coluna => {
-            if (!/(data|hora|inicio|conclusao|fim)/.test(normalizarTexto(coluna))) return;
-            const data = excelDateToJSDate(copia[coluna]);
-            if (data) copia[coluna] = data;
+function atualizarMeta(lista, tipo, concluidasNoFiltro) {
+    const pct = Math.min(100, Math.max(0, Number($("percentualMeta").value) || 0));
+    let total = lista.length, concluidas = concluidasNoFiltro, periodo = tipo === "ano" ? "do ano" : "do mês";
+
+    if (tipo === "dia") {
+        // No dia, a meta continua sendo a do mês selecionado.
+        const ano = $("anoFiltro").value, mes = $("mesFiltro").value;
+        const doMes = dados.filter(r => {
+            const d = excelDateToJSDate(getData(r));
+            return d && d.getFullYear() == ano && d.getMonth() == mes;
         });
-        return copia;
-    });
-    let ws1 = XLSX.utils.json_to_sheet(dadosManutencaoExport);
-    if (ws1["!ref"]) {
-        const intervalo = XLSX.utils.decode_range(ws1["!ref"]);
-        for (let coluna = intervalo.s.c; coluna <= intervalo.e.c; coluna++) {
-            const cabecalho = ws1[XLSX.utils.encode_cell({ r: intervalo.s.r, c: coluna })];
-            if (!cabecalho || !/(data|hora|inicio|conclusao|fim)/.test(normalizarTexto(cabecalho.v))) continue;
-            for (let linha = intervalo.s.r + 1; linha <= intervalo.e.r; linha++) {
-                const celula = ws1[XLSX.utils.encode_cell({ r: linha, c: coluna })];
-                if (celula) celula.z = "dd/mm/yyyy hh:mm";
-            }
-        }
+        total = doMes.length;
+        concluidas = doMes.filter(estaConcluida).length;
     }
-    XLSX.utils.book_append_sheet(wb, ws1, "Manutenção");
 
-    // ✅ ESTOQUE
-    let dadosEstoque = estoque.map(item => ({
-    "Item": item.nome,
-    "Número Série": item.serie,
-    "Equipamento": item.equipamento,
-    "Local": item.local,
-    "Quantidade": item.quantidade
-    }));
+    const meta = Math.round(total * pct / 100);
+    const progresso = meta > 0 ? Math.round(concluidas / meta * 100) : (total ? 100 : 0);
+    const atingida = total > 0 && concluidas >= meta;
 
-    let ws2 = XLSX.utils.json_to_sheet(dadosEstoque);
-    XLSX.utils.book_append_sheet(wb, ws2, "Estoque");
-
-    // ✅ EQUIPAMENTOS (NOVO)
-    let ws3 = XLSX.utils.json_to_sheet(equipamentos);
-    XLSX.utils.book_append_sheet(wb, ws3, "Equipamentos");
-
-    XLSX.writeFile(wb, "dados_manutencao.xlsx");
-
-    console.log("✅ Excel exportado com equipamentos");
+    $("metaValor").textContent = total ? `${progresso}%` : "—";
+    $("metaBarra").style.width = `${Math.min(100, progresso)}%`;
+    $("metaBarra").classList.toggle("ok", atingida);
+    $("metaDetalhe").textContent = total
+        ? `${concluidas} concluídas de uma meta de ${meta} (${pct}% das ${total} ${periodo})`
+        : "Sem manutenções no período";
+    const status = $("metaStatus");
+    status.textContent = !total ? "" : atingida ? "✓ Meta atingida" : `Faltam ${meta - concluidas} para a meta`;
+    status.className = `meta-status ${atingida ? "ok" : "falta"}`;
 }
-// =============================
-// ✅ IMPORTAR EXCEL
-// =============================
-function importarExcel(file) {
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onerror = () => mostrarMensagem("Não foi possível ler o ficheiro Excel");
-    reader.onload = async function(e) {
-        try {
-            const data = new Uint8Array(e.target.result);
-            const workbook = XLSX.read(data, { type: "array", cellDates: true });
-            const nomeAbaManutencao = workbook.SheetNames.find(n => normalizarTexto(n).includes("manutencao")) || workbook.SheetNames[0];
-            const sheet = workbook.Sheets[nomeAbaManutencao];
-            const json = XLSX.utils.sheet_to_json(sheet, { defval: "" });
-            if (!json.length) return mostrarMensagem("Excel vazio ou sem registos de manutenção");
 
-            const novosDados = json.map(original => {
+/* ============================================================
+   EXCEL
+   ============================================================ */
+function exigirXlsx() {
+    if (window.XLSX) return true;
+    toast("A biblioteca do Excel não carregou. Verifique a internet e recarregue a página.", "erro");
+    return false;
+}
+
+function aoEscolherExcel(file) {
+    if (!file) return;
+    if (dados.length && !confirm(`Importar vai substituir os ${dados.length} registros atuais pelos do arquivo "${file.name}".\nDeseja continuar?`)) return;
+    importarExcel(file);
+}
+
+function importarExcel(file, { silencioso = false } = {}) {
+    if (!file || !exigirXlsx()) return;
+    const reader = new FileReader();
+    reader.onerror = () => toast("Não foi possível ler o arquivo Excel.", "erro");
+    reader.onload = e => {
+        try {
+            const bytes = new Uint8Array(e.target.result);
+            const wb = XLSX.read(bytes, { type: "array", cellDates: true });
+            const abaManut = wb.SheetNames.find(n => normalizarTexto(n).includes("manutencao")) || wb.SheetNames[0];
+            const linhas = XLSX.utils.sheet_to_json(wb.Sheets[abaManut], { defval: "" });
+            if (!linhas.length) return toast("O Excel está vazio ou não tem registros de manutenção.", "erro");
+
+            // Mantém todas as colunas originais e padroniza as que o app usa.
+            const novosDados = linhas.map(original => {
                 const row = { ...original };
-                const inicio = excelDateToJSDate(getData(row));
-                const conclusao = excelDateToJSDate(getDataConclusao(row));
-                const estado = String(getEstado(row) || "Pendente").trim();
-                // Preserva todas as colunas originais e uniformiza os campos usados pela aplicação.
                 return {
                     ...row,
                     "Data de Criação": excelDateToJSDate(getDataCriacao(row) || getData(row)) || new Date(),
                     "Hora de Início": excelDateToJSDate(getHoraInicio(row)) || null,
-                    "Hora de Conclusão": excelDateToJSDate(getHoraConclusao(row)) || conclusao || "",
+                    "Hora de Conclusão": excelDateToJSDate(getHoraConclusao(row)) || excelDateToJSDate(getDataConclusao(row)) || "",
                     "Manutenção": String(getManutencao(row) || ""),
                     "Equipamento": String(getEquipamento(row) || ""),
                     "Setor": String(getSetor(row) || "").replace(/,+$/, "").trim(),
                     "Tipo de Manutenção": String(getTipo(row) || ""),
                     "Tipo de Falha": String(getFalha(row) || ""),
-                    "Estado": estado
+                    "Estado": String(getEstado(row) || "Pendente").trim()
                 };
             });
 
-            let novosEquipamentos = equipamentos;
-            const sheetEquip = workbook.SheetNames.find(n => normalizarTexto(n).includes("equip"));
-            if (sheetEquip) {
-                novosEquipamentos = XLSX.utils.sheet_to_json(workbook.Sheets[sheetEquip], { defval: "" })
+            const abaEquip = wb.SheetNames.find(n => normalizarTexto(n).includes("equip"));
+            if (abaEquip) {
+                equipamentos = XLSX.utils.sheet_to_json(wb.Sheets[abaEquip], { defval: "" })
                     .map(eq => ({ nome: String(eq.nome || eq.Equipamento || "").trim(), setor: String(eq.setor || eq.Setor || "").trim() }))
                     .filter(eq => eq.nome);
             }
-            let novoEstoque = estoque;
-            const sheetEstoque = workbook.SheetNames.find(n => normalizarTexto(n).includes("estoque"));
-            if (sheetEstoque) {
-                novoEstoque = XLSX.utils.sheet_to_json(workbook.Sheets[sheetEstoque], { defval: "" }).map(item => {
+            const abaEstoque = wb.SheetNames.find(n => normalizarTexto(n).includes("estoque"));
+            if (abaEstoque) {
+                estoque = XLSX.utils.sheet_to_json(wb.Sheets[abaEstoque], { defval: "" }).map(item => {
                     const raw = item["Quantidade"];
                     const qtd = raw === "" || raw === null ? 0 : Number(raw);
-                    return { nome: String(item["Item"] || ""), serie: String(item["Número Série"] || item["Numero Série"] || ""), equipamento: String(item["Equipamento"] || ""), local: String(item["Local"] || ""), quantidade: Number.isFinite(qtd) && qtd >= 0 ? qtd : 0 };
+                    return {
+                        nome: String(item["Item"] || ""),
+                        serie: String(item["Número Série"] || item["Numero Série"] || item["Número de Série"] || ""),
+                        equipamento: String(item["Equipamento"] || ""),
+                        local: String(item["Local"] || ""),
+                        quantidade: Number.isFinite(qtd) && qtd >= 0 ? qtd : 0
+                    };
                 });
             }
 
-            // Só atualizar o estado depois de analisar o ficheiro inteiro.
-            dadosOriginais = novosDados;
-            equipamentos = novosEquipamentos;
-            estoque = novoEstoque;
+            dados = novosDados;
             normalizarHorariosExistentes();
-        guardarDadosLocalmente();
-            guardarDadosLocalmente();
-            guardarEquipamentos();
-            guardarEstoque();
-            preencherFiltroAno(dadosOriginais);
-            atualizarFiltrosDashboard();
-            atualizarListaManutencao();
-            atualizarHistoricoManutencao();
-            atualizarTabelaEquipamentos();
-            atualizarTabelaEstoque();
-            atualizarDropdownEquipamentos();
-            atualizarDropdownSetores();
-            mostrarPagina("dashboard");
+            selManut = selItem = selEquip = null;
+            salvarDados();
+            salvarEquipamentos();
+            salvarEstoque();
+            atualizarTudo();
 
-            // A cópia do Excel é opcional: não deixar uma falha de quota desfazer a importação.
+            // Cópia do arquivo para recuperar os dados se o navegador perder a lista.
             try {
-                let binary = "";
-                const chunkSize = 0x8000;
-                for (let i = 0; i < data.length; i += chunkSize) binary += String.fromCharCode(...data.subarray(i, i + chunkSize));
-                localStorage.setItem(CHAVE_ULTIMO_EXCEL, btoa(binary));
-            } catch (storageError) {
-                console.warn("Não foi possível guardar a cópia do Excel:", storageError);
+                let bin = "";
+                for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+                localStorage.setItem(CHAVE_ULTIMO_EXCEL, btoa(bin));
+            } catch (erroCopia) {
+                console.warn("Não foi possível guardar a cópia do Excel:", erroCopia);
             }
-            mostrarMensagem(`Importação concluída: ${dadosOriginais.length} registos de manutenção`);
+            if (!silencioso) toast(`Importação concluída: ${dados.length} manutenções.`);
         } catch (erro) {
             console.error("Erro ao importar Excel:", erro);
-            mostrarMensagem("Falha na importação. Os dados anteriores foram mantidos quando possível.");
+            toast("Falha na importação. Os dados anteriores foram mantidos.", "erro");
         }
     };
     reader.readAsArrayBuffer(file);
 }
 
-async function carregarUltimoExcel() {
+function carregarUltimoExcel() {
     const base64 = localStorage.getItem(CHAVE_ULTIMO_EXCEL);
     if (!base64) return;
     try {
-        const binary = atob(base64);
-        const bytes = new Uint8Array(binary.length);
-        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-        const file = new File([bytes], "ultimo_excel.xlsx", { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
-        importarExcel(file);
+        const bin = atob(base64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        importarExcel(new File([bytes], "ultimo_excel.xlsx"), { silencioso: true });
     } catch (erro) {
-        console.error("Erro ao recuperar último Excel:", erro);
-        mostrarMensagem("Não foi possível recuperar a última cópia do Excel");
+        console.error("Erro ao recuperar o último Excel:", erro);
     }
 }
 
-async function carregarExcelOnline() {
-    const url = "https://atrya365-my.sharepoint.com/:x:/g/personal/jelias_acwin_pt/IQDYMVKMgblkQ5Z__OVS9butAbOwoQihOzzphANEuQ3QMys?e=Zgjerw";
-    try {
-        const resposta = await fetch(url);
-        if (!resposta.ok) throw new Error(`HTTP ${resposta.status}`);
-        const data = await resposta.arrayBuffer();
-        const workbook = XLSX.read(data, { type: "array", cellDates: true });
-        const nomeAba = workbook.SheetNames.find(n => normalizarTexto(n).includes("manutencao")) || workbook.SheetNames[0];
-        const sheet = workbook.Sheets[nomeAba];
-        if (!sheet) throw new Error("Aba de manutenção não encontrada");
-        // Reutilizar a mesma rotina de importação para manter o mapeamento consistente.
-        importarExcel(new File([data], "manutencao_online.xlsx", { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
-    } catch (erro) {
-        console.error("Erro ao carregar Excel online:", erro);
-        mostrarMensagem("Não foi possível carregar o Excel online. Importe um ficheiro manualmente.");
-    }
-}
+function exportarExcel() {
+    if (!exigirXlsx()) return;
+    const wb = XLSX.utils.book_new();
+    const ehData = col => /(data|hora|inicio|conclusao|fim)/.test(normalizarTexto(col));
 
-function mostrarMensagem(texto) {
-
-    let box = document.getElementById("mensagemSistema");
-
-    box.innerText = texto;
-    box.style.display = "block";
-
-    // esconder depois de 3 segundos
-    setTimeout(() => {
-        box.style.display = "none";
-    }, 3000);
-}
-
-function atualizarEstadoManual() {
-
-    let estado = document.getElementById("novoEstado").value;
-    let campoConclusao = document.getElementById("novoHoraConclusao");
-
-    // se marcar como concluído e não tiver hora → preenche
-    if (estado === "Concluído" && !campoConclusao.value) {
-        let agora = new Date();
-        campoConclusao.value = agora.toISOString().slice(0,16);
-    }
-}
-
-
-function atualizarPreviewEstado() {
-    // não faz nada crítico → só existe para não quebrar
-    return;
-}
-
-function guardarEstoque() {
-    try { localStorage.setItem("estoque_dados", JSON.stringify(estoque)); return true; }
-    catch (erro) { console.error("Erro ao guardar stock:", erro); mostrarMensagem("Não foi possível guardar o stock localmente"); return false; }
-}
-
-function carregarEstoque() {
-    const dados = localStorage.getItem("estoque_dados");
-    if (!dados) return;
-    try { const parsed = JSON.parse(dados); if (Array.isArray(parsed)) estoque = parsed; }
-    catch (erro) { console.error("Erro ao carregar stock:", erro); }
-}
-
-function guardarEquipamentos() {
-    try { localStorage.setItem("equipamentos", JSON.stringify(equipamentos)); return true; }
-    catch (erro) { console.error("Erro ao guardar equipamentos:", erro); mostrarMensagem("Não foi possível guardar os equipamentos localmente"); return false; }
-}
-
-function carregarEquipamentos() {
-    const dados = localStorage.getItem("equipamentos");
-    if (!dados) return;
-    try { const parsed = JSON.parse(dados); if (Array.isArray(parsed)) equipamentos = parsed; }
-    catch (erro) { console.error("Erro ao carregar equipamentos:", erro); }
-}
-
-function atualizarTabelaEquipamentos() {
-    const tbody = document.querySelector("#tabelaEquipamentos tbody");
-    if (!tbody) return;
-    tbody.replaceChildren();
-    const itensOrdenados = equipamentos.map((item, index) => ({ item, index }));
-    if (ordenacaoEquipamentos.coluna) {
-        itensOrdenados.sort((a, b) => compararValores(
-            a.item[ordenacaoEquipamentos.coluna], b.item[ordenacaoEquipamentos.coluna], ordenacaoEquipamentos.direcao
-        ));
-    }
-    itensOrdenados.forEach(({ item, index }) => {
-        const tr = document.createElement("tr");
-        tr.onclick = () => {
-            equipamentoSelecionado = index;
-            tbody.querySelectorAll("tr").forEach(r => r.classList.remove("linha-selecionada"));
-            tr.classList.add("linha-selecionada");
-        };
-        [item.nome, item.setor].forEach(v => adicionarCelulaTexto(tr, v));
-        tbody.appendChild(tr);
-    });
-}
-function abrirModalEquipamento() {
-
-    modoEdicaoEquip = false;
-
-    document.getElementById("equipNome").value = "";
-    document.getElementById("equipSetor").value = "";
-
-    document.getElementById("overlayEquipamento").style.display = "flex";
-    document.getElementById("modalEquipamento").style.display = "flex";
-}
-function editarEquipamento() {
-
-    if (equipamentoSelecionado === null)
-        return mostrarMensagem("Selecione um equipamento");
-
-    let item = equipamentos[equipamentoSelecionado];
-
-    modoEdicaoEquip = true;
-
-    document.getElementById("equipNome").value = item.nome;
-    document.getElementById("equipSetor").value = item.setor;
-
-    document.getElementById("overlayEquipamento").style.display = "flex";
-    document.getElementById("modalEquipamento").style.display = "flex";
-    
-    atualizarDropdownEquipamentos();
-
-}
-function guardarEquipamento() {
-
-    let nome = document.getElementById("equipNome").value.trim();
-    let setor = document.getElementById("equipSetor").value.trim();
-
-    if (!nome || !setor)
-        return mostrarMensagem("Preencha todos os campos");
-
-    if (modoEdicaoEquip) {
-
-        equipamentos[equipamentoSelecionado] = { nome, setor };
-
-        mostrarMensagem("✅ Equipamento editado");
-
-    } else {
-
-        equipamentos.push({ nome, setor });
-
-        mostrarMensagem("✅ Equipamento adicionado");
-    }
-
-    guardarEquipamentos();
-    atualizarTabelaEquipamentos();
-    atualizarDropdownEquipamentos();
-
-    fecharModalEquipamento();
-
-    equipamentoSelecionado = null;
-}
-function deletarEquipamento() {
-
-    if (equipamentoSelecionado === null)
-        return mostrarMensagem("Selecione um equipamento");
-
-    if (!confirm("Deseja apagar este equipamento?")) return;
-
-    equipamentos.splice(equipamentoSelecionado, 1);
-
-    guardarEquipamentos();
-    atualizarTabelaEquipamentos();
-    atualizarDropdownEquipamentos();
-
-    equipamentoSelecionado = null;
-    
-    mostrarMensagem("🗑️ Equipamento removido");
-}
-
-function fecharModalEquipamento() {
-    document.getElementById("modalEquipamento").style.display = "none";
-    document.getElementById("overlayEquipamento").style.display = "none";
-}
-
-function fecharModalEquipamentoFora(event) {
-    if (event.target.id === "overlayEquipamento") fecharModalEquipamento();
-}
-
-function atualizarDropdownSetores() {
-
-    let selects = [
-        document.getElementById("novoSetor"),
-        document.getElementById("editSetor")
-    ];
-
-    selects.forEach(select => {
-
-        if (!select) return;
-
-        let valorAtual = select.value;
-
-        select.innerHTML = '<option value="">-- Selecionar --</option>';
-
-        setores.forEach(setor => {
-            let opt = document.createElement("option");
-            opt.value = setor;
-            opt.textContent = setor;
-            select.appendChild(opt);
+    const linhas = dados.map(row => {
+        const copia = { ...row };
+        Object.keys(copia).forEach(col => {
+            if (!ehData(col)) return;
+            const d = excelDateToJSDate(copia[col]);
+            if (d) copia[col] = d;
         });
+        return copia;
+    });
+    const ws1 = XLSX.utils.json_to_sheet(linhas);
+    if (ws1["!ref"]) {
+        const r = XLSX.utils.decode_range(ws1["!ref"]);
+        for (let c = r.s.c; c <= r.e.c; c++) {
+            const cab = ws1[XLSX.utils.encode_cell({ r: r.s.r, c })];
+            if (!cab || !ehData(cab.v)) continue;
+            for (let l = r.s.r + 1; l <= r.e.r; l++) {
+                const cel = ws1[XLSX.utils.encode_cell({ r: l, c })];
+                if (cel) cel.z = "dd/mm/yyyy hh:mm";
+            }
+        }
+    }
+    XLSX.utils.book_append_sheet(wb, ws1, "Manutenção");
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(estoque.map(i => ({
+        "Item": i.nome, "Número Série": i.serie, "Equipamento": i.equipamento, "Local": i.local, "Quantidade": i.quantidade
+    }))), "Estoque");
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(equipamentos), "Equipamentos");
+    XLSX.writeFile(wb, "dados_manutencao.xlsx");
+    toast("Excel exportado.");
+}
 
-        select.value = valorAtual;
+/* ============================================================
+   INÍCIO
+   ============================================================ */
+function atualizarTudo() {
+    atualizarListasAuxiliares();
+    preencherFiltroAno();
+    atualizarFiltrosDashboard();
+    renderManut();
+    renderEstoque();
+    renderEquip();
+}
+
+function ligarEventos() {
+    window.addEventListener("hashchange", () => mostrarPagina(paginaDoHash()));
+
+    // Dashboard
+    $("tipoVisualizacao").addEventListener("change", atualizarFiltrosDashboard);
+    $("anoFiltro").addEventListener("change", atualizarFiltrosDashboard);
+    $("mesFiltro").addEventListener("change", atualizarFiltrosDashboard);
+    $("diaFiltro").addEventListener("change", aplicarFiltrosDashboard);
+    $("percentualMeta").addEventListener("input", () => {
+        localStorage.setItem(CHAVE_META, $("percentualMeta").value);
+        aplicarFiltrosDashboard();
+    });
+    $("ficheiroExcel").addEventListener("change", e => { aoEscolherExcel(e.target.files[0]); e.target.value = ""; });
+    $("btnExportar").addEventListener("click", exportarExcel);
+
+    // Manutenções
+    document.querySelectorAll(".tab").forEach(t => t.addEventListener("click", () => trocarAba(t.dataset.tab)));
+    $("procuraManut").addEventListener("input", e => { busca.manut = e.target.value; renderManut(); });
+    $("btnNovaManut").addEventListener("click", () => abrirModalManut());
+    $("btnEditarManut").addEventListener("click", () => selManut && abrirModalManut(selManut));
+    $("btnExcluirManut").addEventListener("click", excluirManut);
+    $("formManut").addEventListener("submit", salvarManut);
+    $("novoTipo").addEventListener("change", atualizarCampoFrequencia);
+    $("novoEquipamento").addEventListener("change", e => {
+        const eq = equipamentos.find(x => x.nome === e.target.value);
+        if (eq?.setor) definirSelect($("novoSetor"), eq.setor);
+    });
+    $("novoEstado").addEventListener("change", e => {
+        if (e.target.value === "Concluído" && !$("novoHoraConclusao").value) $("novoHoraConclusao").value = formatarDataHoraInput(new Date());
+    });
+
+    // Estoque
+    $("procuraEstoque").addEventListener("input", e => { busca.estoque = e.target.value; renderEstoque(); });
+    $("btnNovoItem").addEventListener("click", () => abrirModalItem());
+    $("btnEditarItem").addEventListener("click", () => selItem && abrirModalItem(selItem));
+    $("btnExcluirItem").addEventListener("click", excluirItem);
+    $("formItem").addEventListener("submit", salvarItem);
+
+    // Equipamentos
+    $("procuraEquip").addEventListener("input", e => { busca.equip = e.target.value; renderEquip(); });
+    $("btnNovoEquip").addEventListener("click", () => abrirModalEquip());
+    $("btnEditarEquip").addEventListener("click", () => selEquip && abrirModalEquip(selEquip));
+    $("btnExcluirEquip").addEventListener("click", excluirEquip);
+    $("formEquip").addEventListener("submit", salvarEquip);
+
+    // Modais: botão fechar, clique fora e tecla Esc
+    document.querySelectorAll(".modal").forEach(m => {
+        m.addEventListener("mousedown", e => { if (e.target === m) fecharModal(m.id); });
+        m.querySelectorAll("[data-fechar]").forEach(b => b.addEventListener("click", () => fecharModal(m.id)));
+    });
+    document.addEventListener("keydown", e => {
+        if (e.key !== "Escape") return;
+        const abertos = [...document.querySelectorAll(".modal:not([hidden])")];
+        if (abertos.length) fecharModal(abertos[abertos.length - 1].id);
     });
 }
 
-function atualizarDropdownEquipamentos() {
+function iniciar() {
+    const salvos = lerLista(CHAVE_DADOS_LOCAL);
+    if (salvos) {
+        dados = salvos;
+        normalizarHorariosExistentes();
+    }
+    estoque = lerLista(CHAVE_ESTOQUE) || [];
+    equipamentos = lerLista(CHAVE_EQUIPAMENTOS) || [];
+    const meta = localStorage.getItem(CHAVE_META);
+    if (meta !== null) $("percentualMeta").value = meta;
 
-    let selects = [
-        document.getElementById("novoEquipamento"),
-        document.getElementById("editEquipamento")
-    ];
+    ligarEventos();
+    atualizarTudo();
+    mostrarPagina(paginaDoHash());
 
-    selects.forEach(select => {
-
-        if (!select) return;
-
-        let valorAtual = select.value; // ✅ mantém seleção (se existir)
-
-        select.innerHTML = '<option value="">-- Selecionar --</option>';
-
-        equipamentos.forEach(eq => {
-
-            let opt = document.createElement("option");
-
-            opt.value = eq.nome;
-            opt.textContent = `${eq.nome} (${eq.setor})`;
-
-            select.appendChild(opt);
-        });
-
-        // ✅ tenta restaurar valor (edição)
-        select.value = valorAtual;
-    });
+    // Sem lista salva, mas com a cópia do último Excel: recupera a partir dela.
+    if (!salvos) carregarUltimoExcel();
 }
 
-function fecharPainelManutencao() {
-    document.getElementById("painelManutencao").style.display = "none";
-    document.getElementById("modalManutencao").style.display = "none";
-}
-
-function fecharModalAoClicarFora(event) {
-    if (event.target.id === "modalManutencao") fecharPainelManutencao();
-}
+iniciar();

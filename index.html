@@ -1,428 +1,346 @@
 <!DOCTYPE html>
-<html lang="pt">
+<html lang="pt-BR">
 <head>
 <meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Manutenção ACWIN</title>
 <link rel="icon" type="image/png" href="AcwinManu.png">
-<title>Dashboard Manutenção</title>
-
-<!-- BIBLIOTECAS CORRETAS -->
-<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels"></script>
-<script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
-
 <link rel="stylesheet" href="style.css">
+
+<!-- Bibliotecas com versão fixa (uma atualização delas não quebra o app) -->
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
+<script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
 </head>
 
 <body>
-<div id="mensagemSistema" class="alerta-sucesso" style="display:none;"></div>
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
+<!-- MENU -->
+<nav class="sidebar" aria-label="Menu principal">
+    <img class="logo" src="AcwinManu.png" alt="ACWIN Manutenção" width="44" height="44">
+    <a href="#dashboard" data-page="dashboard">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+        <span>Dashboard</span>
+    </a>
+    <a href="#manutencao" data-page="manutencao">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
+        <span>Manutenções</span>
+    </a>
+    <a href="#estoque" data-page="estoque">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><path d="M3.27 6.96 12 12.01l8.73-5.05"/><path d="M12 22.08V12"/></svg>
+        <span>Estoque</span>
+    </a>
+    <a href="#equipamentos" data-page="equipamentos">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 20a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8l-7 5V8l-7 5V4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z"/><path d="M17 18h1"/><path d="M12 18h1"/><path d="M7 18h1"/></svg>
+        <span>Equipamentos</span>
+    </a>
+</nav>
 
-<div class="layout">
+<main class="content">
 
-    <!-- MENU -->
-    <div class="sidebar">
-        <h3>Menu</h3>
-        <a href="#" onclick="mostrarPagina('dashboard'); return false;">Dashboard</a>
-        <a href="#" onclick="mostrarPagina('manutencao'); return false;">Manutenção</a>
-        <a href="#" onclick="mostrarPagina('estoque'); return false;">Estoque</a>
-        <a href="#" onclick="mostrarPagina('configuracoes'); return false;">Equipamentos</a>
-        <a href="#" onclick="mostrarPagina('centralMaquinas'); return false;">Central de Máquinas</a>
-    </div>
+    <!-- DASHBOARD -->
+    <section id="pg-dashboard" class="page" aria-labelledby="tituloDashboard">
+        <header class="page-header">
+            <h1 id="tituloDashboard">Dashboard de Manutenção</h1>
+            <div class="header-actions">
+                <input id="ficheiroExcel" class="sr-only" type="file" accept=".xlsx,.xls">
+                <label class="btn btn-primary" for="ficheiroExcel">Importar Excel</label>
+                <button type="button" class="btn" id="btnExportar">Exportar Excel</button>
+            </div>
+        </header>
 
-    <div class="content">
+        <div id="dashVazio" class="empty-state" hidden>
+            <h2>Nenhum dado ainda</h2>
+            <p>Importe o seu Excel de manutenções para ver os indicadores e gráficos, ou comece cadastrando em <a href="#manutencao">Manutenções</a>.</p>
+            <label class="btn btn-primary" for="ficheiroExcel">Importar Excel</label>
+        </div>
 
-        <!-- DASHBOARD -->
-        <div id="dashboard" class="page active">
-
-            <div class="header dashboard-header">
-                <h3>Dashboard de Manutenção</h3>
+        <div id="dashConteudo">
+            <div class="card filters">
+                <div class="field">
+                    <label for="tipoVisualizacao">Visualização</label>
+                    <select id="tipoVisualizacao">
+                        <option value="ano">Ano</option>
+                        <option value="mes">Mês</option>
+                        <option value="dia">Dia</option>
+                    </select>
+                </div>
+                <div class="field">
+                    <label for="anoFiltro">Ano</label>
+                    <select id="anoFiltro"></select>
+                </div>
+                <div class="field" id="campoMes">
+                    <label for="mesFiltro">Mês</label>
+                    <select id="mesFiltro"></select>
+                </div>
+                <div class="field" id="campoDia">
+                    <label for="diaFiltro">Dia</label>
+                    <select id="diaFiltro"></select>
+                </div>
             </div>
 
-            <div class="container">
-                <div class="dashboard-actions">
-                    <input id="ficheiroExcel" type="file" accept=".xlsx,.xls" onchange="importarExcel(this.files[0]); this.value='';">
-                    <label class="btn-importar-excel" for="ficheiroExcel">Importar Excel</label>
-                    <button type="button" onclick="exportarExcelAutomatico()">Exportar Excel</button>
-                    <button type="button" onclick="mostrarPagina('centralMaquinas')">Central de Máquinas</button>
-                </div>
-
-                <div class="filter-row dashboard-filters">
+            <div class="kpis">
+                <div class="card kpi kpi-duplo">
                     <div>
-                        <label>Visualização:</label>
-                        <select id="tipoVisualizacao">
-                            <option value="ano">Ano</option>
-                            <option value="mes">Mês</option>
-                            <option value="dia">Dia</option>
-                        </select>
+                        <span class="kpi-label">Concluídas</span>
+                        <b class="kpi-value" id="concluidas">0</b>
                     </div>
-
                     <div>
-                        <label>Ano:</label>
-                        <select id="anoFiltro"></select>
-                    </div>
-
-                    <div>
-                        <label>Mês:</label>
-                        <select id="mesFiltro"></select>
-                    </div>
-
-                    <div>
-                        <label>Dia:</label>
-                        <select id="diaFiltro"></select>
+                        <span class="kpi-label">Pendentes</span>
+                        <b class="kpi-value pendente" id="pendentes">0</b>
                     </div>
                 </div>
 
-                <div class="cards">
-                    <div class="card kpi-duplo">
-                        <div>Concluídas<br><b id="concluidas">0</b></div>
-                        <div class="kpi-separador">Pendentes<br><b id="pendentes">0</b></div>
-                    </div>
-
-                    <div class="card tempo-card">
-                        Tempo Médio de Paragem<br>
-                        <b id="tempoResposta">0h</b>
-                    </div>
-
-                    <div class="card meta-card">
-                        Concluídos x Meta<br>
-                        <input type="number" id="percentualMeta" value="70" min="0" max="100"> %
-
-                        <div class="meta-loading-box">
-                            <div id="metaTexto" class="meta-texto">Meta: 0 | Concluídas: 0</div>
-
-                            <div class="meta-progress-container">
-                                <div id="metaProgressBar" class="meta-progress-bar"></div>
-                            </div>
-
-                            <div id="metaProgressText" class="meta-progress-text">Faltam 100%</div>
-                        </div>
-                    </div>
+                <div class="card kpi kpi-tempo">
+                    <span class="kpi-label">Tempo médio de parada</span>
+                    <b class="kpi-value" id="tempoResposta">0h</b>
+                    <small>Do início até a conclusão</small>
                 </div>
 
-                <div class="report-grid">
-                    <div class="chart-container report-card report-card-large"><canvas id="porDia"></canvas></div>
-                    <div class="chart-container report-card"><canvas id="tipoIntervencao"></canvas></div>
-                    <div class="chart-container report-card"><canvas id="tipoFalha"></canvas></div>
-                    <div class="chart-container report-card"><canvas id="setor"></canvas></div>
-                    <div class="chart-container report-card"><canvas id="corretivaEquipamento"></canvas></div>
+                <div class="card kpi kpi-meta">
+                    <div class="kpi-top">
+                        <span class="kpi-label">Concluídas × meta</span>
+                        <label class="meta-input">Meta
+                            <input type="number" id="percentualMeta" value="70" min="0" max="100" aria-label="Meta em porcentagem"> %
+                        </label>
+                    </div>
+                    <b class="kpi-value" id="metaValor">0%</b>
+                    <div class="progress" aria-hidden="true"><div id="metaBarra"></div></div>
+                    <small id="metaDetalhe"></small>
+                    <small id="metaStatus" class="meta-status"></small>
                 </div>
+            </div>
 
+            <div class="charts">
+                <div class="card chart chart-main"><canvas id="porPeriodo" aria-label="Manutenções por período" role="img"></canvas></div>
+                <div class="card chart"><canvas id="tipoIntervencao" aria-label="Tipos de intervenção" role="img"></canvas></div>
+                <div class="card chart"><canvas id="tipoFalha" aria-label="Tipos de falha" role="img"></canvas></div>
+                <div class="card chart"><canvas id="setor" aria-label="Manutenções por setor" role="img"></canvas></div>
+                <div class="card chart"><canvas id="corretivaEquipamento" aria-label="Corretivas por equipamento" role="img"></canvas></div>
+            </div>
+        </div>
+    </section>
+
+    <!-- MANUTENÇÕES -->
+    <section id="pg-manutencao" class="page" aria-labelledby="tituloManut" hidden>
+        <header class="page-header">
+            <h1 id="tituloManut">Manutenções</h1>
+            <div class="header-actions">
+                <button type="button" class="btn btn-primary" id="btnNovaManut">+ Nova manutenção</button>
+            </div>
+        </header>
+
+        <div class="tabs" role="tablist" aria-label="Lista de manutenções">
+            <button type="button" role="tab" class="tab" data-tab="pendentes" aria-selected="true">Pendentes <span class="count" id="countPend">0</span></button>
+            <button type="button" role="tab" class="tab" data-tab="historico" aria-selected="false">Histórico <span class="count" id="countHist">0</span></button>
+        </div>
+
+        <div class="toolbar">
+            <input type="search" id="procuraManut" placeholder="Procurar por descrição, equipamento, setor, data…" aria-label="Procurar manutenções">
+            <div class="legend" id="legendaAtraso">
+                <span><i class="dot amarelo"></i>2–7 dias</span>
+                <span><i class="dot laranja"></i>8–15 dias</span>
+                <span><i class="dot vermelho"></i>mais de 15 dias</span>
+            </div>
+            <div class="toolbar-actions">
+                <button type="button" class="btn" id="btnEditarManut" disabled>Editar</button>
+                <button type="button" class="btn btn-danger" id="btnExcluirManut" disabled>Excluir</button>
             </div>
         </div>
 
-        <div class = "layout-principal">
-            <div class="conteudo-esquerda">
-                <!-- MANUTENÇÃO -->
-                <div id="manutencao" class="page">
+        <div class="table-wrap">
+            <table id="tabelaManut"><thead></thead><tbody></tbody></table>
+            <p class="table-empty" hidden></p>
+        </div>
+        <p class="hint">Clique numa linha para selecionar. Duplo clique (ou Enter) abre para editar.</p>
+    </section>
 
-                    <div class="container">
-
-                        <div class="page-with-actions">
-
-                            <div class="main-area">
-                                <h3 class="page-title">Lista de Manutenções Pendentes</h3>
-
-                                <div class="container-manutencao">
-                                    <table id="tabelaManutencao">
-                                        <thead>
-                                            <tr>
-                                        <th onclick="ordenarLista('criacao')">Data de Criação</th>
-                                        <th onclick="ordenarLista('insercao')">Data e Hora de Início</th>
-                                        <th onclick="ordenarLista('conclusao')">Data e Hora de Conclusão</th>
-                                        <th onclick="ordenarLista('manutencao')">Descrição</th>
-                                        <th onclick="ordenarLista('equipamento')">Equipamento</th>
-                                        <th onclick="ordenarLista('setor')">Setor</th>
-                                        <th onclick="ordenarLista('tipo')">Tipo de Manutenção</th>
-                                        <th onclick="ordenarLista('falha')">Tipo de Falha</th>
-                                        <th onclick="ordenarLista('estado')">Estado</th>
-                                            </tr>
-                                        </thead>
-                                        <tbody></tbody>
-                                    </table>
-                                </div>
-                            </div>
-
-                            <div class="action-panel">
-                                <div class="action-buttons">
-                                    <button onclick="abrirNovaManutencao()">Inserir</button>
-                                    <button class="btn-secondary" onclick="mostrarPagina('historico')">Histórico de Manutenção</button>
-                                </div>
-
-                                <label>Procurar na lista:</label>
-                                <input id="campoProcura" placeholder="Digite e clique em procurar">
-                                <button class="btn-search" onclick="procurarManutencao()">Procurar</button>
-                                <div class="botoes-acao">
-                                    <button id="btnEditar" style="display:none;" onclick="editarManutencao()">Editar</button>
-                                    <button id="btnDeletar" style="display:none;" onclick="deletarSelecionado()">Deletar</button>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-                <!-- HISTÓRICO -->
-                <div id="historico" class="page">
-
-                <div class="container">
-
-                    <div class="page-with-actions">
-
-                        <div class="main-area">
-                            <h3 class="page-title">Histórico de Manutenção</h3>
-
-                            <div class="container-historico">
-                                <table id="tabelaHistorico">
-                                    <thead>
-                                        <tr>
-                                                <th onclick="ordenarLista('criacao')">Data de Criação</th>
-                                                <th onclick="ordenarLista('insercao')">Data e Hora de Início</th>
-                                                <th onclick="ordenarLista('conclusao')">Data e Hora de Conclusão</th>
-                                                <th onclick="ordenarLista('manutencao')">Descrição</th>
-                                                <th onclick="ordenarLista('equipamento')">Equipamento</th>
-                                                <th onclick="ordenarLista('setor')">Setor</th>
-                                                <th onclick="ordenarLista('tipo')">Tipo de Manutenção</th>
-                                                <th onclick="ordenarLista('falha')">Tipo de Falha</th>
-                                                <th onclick="ordenarLista('estado')">Estado</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody></tbody>
-                                </table>
-                            </div>
-                        </div>
-
-                        <div class="action-panel">
-                            <button class="btn-secondary" onclick="mostrarPagina('manutencao')">Voltar</button>    
-                            <button id="btnEditarHistorico" style="display:none;" onclick="editarManutencao()">Editar</button>
-                            <button id="btnDeletarHistorico" style="display:none;" onclick="deletarSelecionado()">Deletar</button>
-                        </div>
-
-                    </div>
-                </div>
-                </div>
+    <!-- ESTOQUE -->
+    <section id="pg-estoque" class="page" aria-labelledby="tituloEstoque" hidden>
+        <header class="page-header">
+            <h1 id="tituloEstoque">Estoque de Peças</h1>
+            <div class="header-actions">
+                <button type="button" class="btn btn-primary" id="btnNovoItem">+ Novo item</button>
             </div>
-            <div id="modalManutencao" class="modal-overlay" style="display:none;" onclick="fecharModalAoClicarFora(event)">
-            <div id="painelManutencao" class="painel-form" role="dialog" aria-modal="true" aria-label="Formulário de manutenção" style="display:none;" onclick="event.stopPropagation()">
+        </header>
+        <div class="toolbar">
+            <input type="search" id="procuraEstoque" placeholder="Procurar item, série, equipamento, local…" aria-label="Procurar no estoque">
+            <div class="toolbar-actions">
+                <button type="button" class="btn" id="btnEditarItem" disabled>Editar</button>
+                <button type="button" class="btn btn-danger" id="btnExcluirItem" disabled>Excluir</button>
+            </div>
+        </div>
+        <div class="table-wrap">
+            <table id="tabelaEstoque"><thead></thead><tbody></tbody></table>
+            <p class="table-empty" hidden></p>
+        </div>
+    </section>
 
-                <h3>Manutenção</h3>
-                <label>Descrição</label>
-                <input id="novoManutencao">
+    <!-- EQUIPAMENTOS -->
+    <section id="pg-equipamentos" class="page" aria-labelledby="tituloEquip" hidden>
+        <header class="page-header">
+            <h1 id="tituloEquip">Equipamentos</h1>
+            <div class="header-actions">
+                <button type="button" class="btn btn-primary" id="btnNovoEquip">+ Novo equipamento</button>
+            </div>
+        </header>
+        <div class="toolbar">
+            <input type="search" id="procuraEquip" placeholder="Procurar equipamento ou setor…" aria-label="Procurar equipamentos">
+            <div class="toolbar-actions">
+                <button type="button" class="btn" id="btnEditarEquip" disabled>Editar</button>
+                <button type="button" class="btn btn-danger" id="btnExcluirEquip" disabled>Excluir</button>
+            </div>
+        </div>
+        <div class="table-wrap">
+            <table id="tabelaEquipamentos"><thead></thead><tbody></tbody></table>
+            <p class="table-empty" hidden></p>
+        </div>
+    </section>
+</main>
 
-                <!-- ✅ EQUIPAMENTO -->
-                <label>Equipamento</label>
-                <select id="novoEquipamento"></select>
-                <!-- ✅ SETOR -->
-                <label>Setor</label>
-                <select id="novoSetor" ></select>
-
-                <!-- ✅ TIPO -->
-                <label>Tipo</label>
+<!-- MODAL: MANUTENÇÃO -->
+<div id="modalManut" class="modal" hidden>
+    <form class="modal-card" id="formManut" role="dialog" aria-modal="true" aria-labelledby="tituloModalManut" novalidate>
+        <header class="modal-header">
+            <h2 id="tituloModalManut">Nova manutenção</h2>
+            <button type="button" class="icon-btn" data-fechar aria-label="Fechar">×</button>
+        </header>
+        <div class="form-grid">
+            <div class="field full">
+                <label for="novoManutencao">Descrição</label>
+                <textarea id="novoManutencao" rows="2" placeholder="O que foi feito ou o que precisa ser feito"></textarea>
+            </div>
+            <div class="field">
+                <label for="novoEquipamento">Equipamento *</label>
+                <select id="novoEquipamento" required></select>
+            </div>
+            <div class="field">
+                <label for="novoSetor">Setor</label>
+                <select id="novoSetor"></select>
+            </div>
+            <div class="field">
+                <label for="novoTipo">Tipo de manutenção</label>
                 <select id="novoTipo">
-                    <option value="">Tipo</option>
+                    <option value="">— Selecionar —</option>
                     <option>Corretiva</option>
                     <option>Preventiva</option>
                     <option>Melhoria</option>
                 </select>
-
-                <!-- ✅ FREQUÊNCIA -->
-                <label>Frequência</label>
+            </div>
+            <div class="field">
+                <label for="novoFalha">Tipo de falha</label>
+                <select id="novoFalha">
+                    <option value="">— Selecionar —</option>
+                    <option>Mecânica</option>
+                    <option>Elétrica</option>
+                    <option>Hidráulica</option>
+                    <option>Pneumática</option>
+                </select>
+            </div>
+            <div class="field" id="campoFrequencia">
+                <label for="novoFrequencia">Frequência</label>
                 <select id="novoFrequencia">
-                    <option value="">Frequência</option>
+                    <option value="">— Selecionar —</option>
                     <option>Diária</option>
                     <option>Semanal</option>
                     <option>Mensal</option>
                     <option>Anual</option>
                 </select>
-                <!-- ✅ FALHA -->
-                <label>Falha</label>
-                <select id="novoFalha">
-                    <option value="">Selecione</option>
-                    <option>Mecânica</option>
-                    <option>Elétrica</option>
-                    <option>Hidráulica</option>
-                    <option>Pneumática</option>
-                </select> 
-                <!-- ✅ ESTADO -->
-                <label>Estado</label>
+            </div>
+            <div class="field">
+                <label for="novoEstado">Estado</label>
                 <select id="novoEstado">
-                    <option value="">Estado</option>
-                    <option>Concluído</option>
                     <option>Pendente</option>
+                    <option>Concluído</option>
                 </select>
-
-                <!-- Datas -->
-                <label for="novoDataCriacao">Data de Criação</label>
+            </div>
+            <div class="field">
+                <label for="novoDataCriacao">Data de criação</label>
                 <input type="date" id="novoDataCriacao">
-                <label for="novoHoraInicio">Data e Hora de Início</label>
+            </div>
+            <div class="field">
+                <label for="novoHoraInicio">Início</label>
                 <input type="datetime-local" id="novoHoraInicio">
-                <label for="novoHoraConclusao">Data e Hora de Conclusão</label>
+            </div>
+            <div class="field">
+                <label for="novoHoraConclusao">Conclusão</label>
                 <input type="datetime-local" id="novoHoraConclusao">
-                <!-- ✅ TIPO -->
-
-
-
-
-                <div class="modal-actions">
-                    <button onclick="guardarNovaManutencao()">Guardar</button>
-                    <button onclick="fecharPainelManutencao()">Cancelar</button>
-                </div>
-
-            </div>
             </div>
         </div>
-
-        <div id="novoItem" class="page" onclick="fecharModalItemFora(event)">
-
-            <div class="container" onclick="event.stopPropagation()">
-                <h3 class="page-title">Novo Item</h3>
-
-                <form onsubmit="guardarItem(event)">
-
-                    <label>Item:</label><br>
-                    <input id="itemNome" required>
-
-                    <br><br>
-
-                    <label>Número Série:</label><br>
-                    <input id="itemSerie">
-
-                    <br><br>
-
-                    <label>Equipamento:</label><br>
-                    <input id="itemEquip">
-
-                    <br><br>
-
-                    <label>Local:</label><br>
-                    <input id="itemLocal">
-
-                    <br><br>
-
-                    <label>Quantidade:</label><br>
-                    <input type="number" id="itemQtd" required>
-
-                    <br><br>
-
-                    <button type="submit">Guardar</button>
-                    <button type="button" class="btn-secondary" onclick="mostrarPagina('estoque')">Cancelar</button>
-
-                </form>
-            </div>
-        </div>
-        <div id="estoque" class="page">
-
-            <div class="container">
-
-                <div class="page-with-actions">
-
-                    <div class="main-area">
-                        <h3 class="page-title">Estoque de Peças</h3>
-
-                        <div class="container-estoque">
-                            <table id="tabelaEstoque">
-                                <thead>
-                                    <tr>
-                                        <th onclick="ordenarEstoque('nome')">Item</th>
-                                        <th onclick="ordenarEstoque('serie')">Número de Série</th>
-                                        <th onclick="ordenarEstoque('equipamento')">Equipamento</th>
-                                        <th onclick="ordenarEstoque('local')">Local</th>
-                                        <th onclick="ordenarEstoque('quantidade')">Quantidade</th>
-                                    </tr>
-                                </thead>
-                                <tbody></tbody>
-                            </table>
-                        </div>
-                    </div>
-
-                    <div class="action-panel">
-                        <div class="action-buttons">
-                        <button onclick="abrirNovoItem()">Inserir</button>
-                        <button onclick="editarItem()">Editar</button>
-                        <button class="btn-danger" onclick="deletarItem()">Deletar</button>
-                        </div>
-                    </div>
-
-                </div>
-
-            </div>
-        </div>
-        
-        <div id="configuracoes" class="page">
-
-            <h2>Equipamentos</h2>
-
-            <div class="equipamentos-layout">
-
-                <!-- ✅ LISTA -->
-                <div class="container-equipamentos">
-
-                    <table id="tabelaEquipamentos">
-                        <thead>
-                            <tr>
-                                <th onclick="ordenarEquipamentosPorColuna('nome')">Equipamento</th>
-                                <th onclick="ordenarEquipamentosPorColuna('setor')">Setor</th>
-                            </tr>
-                        </thead>
-                        <tbody></tbody>
-                    </table>
-
-                </div>
-
-                <!-- ✅ BOTÕES -->
-                <div class="action-panel">
-
-                    <div class="action-buttons">
-                    <button onclick="abrirModalEquipamento()">Adicionar</button>
-                    <button onclick="editarEquipamento()">Editar</button>
-                    <button onclick="deletarEquipamento()">Deletar</button>
-                    </div>
-
-                    <div id="overlayEquipamento" class="modal-overlay" style="display:none;" onclick="fecharModalEquipamentoFora(event)">
-                    <div id="modalEquipamento" style="display:none;" class="painel-equipamento" role="dialog" aria-modal="true" aria-label="Equipamento" onclick="event.stopPropagation()">
-
-                    <h3>Equipamento</h3>
-
-                    <input id="equipNome" placeholder="Nome do equipamento">
-                    <input id="equipSetor" placeholder="Setor">
-
-                    <div class="modal-actions">
-                        <button onclick="guardarEquipamento()">Guardar</button>
-                        <button onclick="fecharModalEquipamento()">Cancelar</button>
-                    </div>
-
-                    </div>
-                    </div>
-                </div>
-            </div>
-        </div>
-        <!-- CENTRAL DE MÁQUINAS: dados persistidos pelo servidor local -->
-        <div id="centralMaquinas" class="page">
-            <div class="central-header">
-                <div><h2>Central de Máquinas</h2><span id="centralDataHora"></span></div>
-                <div class="central-connection"><span id="centralLigacao" class="status-dot offline"></span><span id="centralLigacaoTexto">A ligar ao servidor…</span><small id="centralUltimaAtualizacao">Sem atualizações</small></div>
-            </div>
-            <div class="central-kpis">
-                <div class="central-kpi"><span>Total de máquinas</span><b id="cmTotal">0</b></div>
-                <div class="central-kpi functioning"><span>Funcionando</span><b id="cmFuncionando">0</b></div>
-                <div class="central-kpi stopped"><span>Paradas por avaria</span><b id="cmParadas">0</b></div>
-                <div class="central-kpi off"><span>Desligadas</span><b id="cmDesligadas">0</b></div>
-                <div class="central-kpi waiting"><span>Ocorrências abertas</span><b id="cmAbertas">0</b></div>
-                <div class="central-kpi"><span>Paragem acumulada</span><b id="cmTempoParagem">0 min</b></div>
-            </div>
-            <div class="central-toolbar">
-                <h3>Máquinas monitorizadas</h3><button type="button" class="btn-secondary" onclick="carregarCentralMaquinas()">Atualizar</button>
-            </div>
-            <div id="centralAlerta" class="central-alert" role="status" aria-live="polite"></div>
-            <div id="centralMaquinasGrid" class="machine-grid"></div>
-            <section class="central-occurrences"><h3>Ocorrências recentes</h3><div id="centralOcorrencias"></div></section>
-        </div>
-        <div id="modalCentral" class="modal-overlay" style="display:none;" onclick="fecharModalCentral(event)">
-            <div class="central-modal" role="dialog" aria-modal="true" onclick="event.stopPropagation()">
-                <button class="modal-close" onclick="fecharModalCentral()" aria-label="Fechar">×</button>
-                <div id="centralDetalheConteudo"></div>
-            </div>
-        </div>
-    </div>
+        <p class="form-erro" id="erroManut" role="alert" hidden></p>
+        <footer class="modal-actions">
+            <button type="button" class="btn" data-fechar>Cancelar</button>
+            <button type="submit" class="btn btn-primary">Salvar</button>
+        </footer>
+    </form>
 </div>
-<script src="script.js"></script>
 
+<!-- MODAL: ITEM DO ESTOQUE -->
+<div id="modalItem" class="modal" hidden>
+    <form class="modal-card modal-sm" id="formItem" role="dialog" aria-modal="true" aria-labelledby="tituloModalItem" novalidate>
+        <header class="modal-header">
+            <h2 id="tituloModalItem">Novo item</h2>
+            <button type="button" class="icon-btn" data-fechar aria-label="Fechar">×</button>
+        </header>
+        <div class="form-grid">
+            <div class="field full">
+                <label for="itemNome">Item *</label>
+                <input id="itemNome" required>
+            </div>
+            <div class="field">
+                <label for="itemSerie">Número de série</label>
+                <input id="itemSerie">
+            </div>
+            <div class="field">
+                <label for="itemQtd">Quantidade *</label>
+                <input type="number" id="itemQtd" min="0" step="1" required>
+            </div>
+            <div class="field">
+                <label for="itemEquip">Equipamento</label>
+                <input id="itemEquip" list="listaEquipamentos">
+            </div>
+            <div class="field">
+                <label for="itemLocal">Local</label>
+                <input id="itemLocal" placeholder="Ex.: Armário A2">
+            </div>
+        </div>
+        <p class="form-erro" id="erroItem" role="alert" hidden></p>
+        <footer class="modal-actions">
+            <button type="button" class="btn" data-fechar>Cancelar</button>
+            <button type="submit" class="btn btn-primary">Salvar</button>
+        </footer>
+    </form>
+</div>
+
+<!-- MODAL: EQUIPAMENTO -->
+<div id="modalEquip" class="modal" hidden>
+    <form class="modal-card modal-sm" id="formEquip" role="dialog" aria-modal="true" aria-labelledby="tituloModalEquip" novalidate>
+        <header class="modal-header">
+            <h2 id="tituloModalEquip">Novo equipamento</h2>
+            <button type="button" class="icon-btn" data-fechar aria-label="Fechar">×</button>
+        </header>
+        <div class="form-grid">
+            <div class="field full">
+                <label for="equipNome">Nome do equipamento *</label>
+                <input id="equipNome" required>
+            </div>
+            <div class="field full">
+                <label for="equipSetor">Setor *</label>
+                <input id="equipSetor" list="listaSetores" required placeholder="Escolha da lista ou digite um novo">
+            </div>
+        </div>
+        <p class="form-erro" id="erroEquip" role="alert" hidden></p>
+        <footer class="modal-actions">
+            <button type="button" class="btn" data-fechar>Cancelar</button>
+            <button type="submit" class="btn btn-primary">Salvar</button>
+        </footer>
+    </form>
+</div>
+
+<datalist id="listaEquipamentos"></datalist>
+<datalist id="listaSetores"></datalist>
+
+<script src="script.js"></script>
 </body>
 </html>
