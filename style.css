@@ -217,6 +217,9 @@ input, select, textarea {
 
 textarea { resize: vertical; }
 
+.check { display: flex; align-items: center; gap: 8px; }
+.check input { width: 18px; min-height: 18px; }
+
 input:focus, select:focus, textarea:focus {
     border-color: var(--primary);
     outline: 3px solid #bfdbfe;

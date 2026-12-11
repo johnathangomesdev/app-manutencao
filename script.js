@@ -180,8 +180,12 @@ function duracaoMin(row) {
     const n = Number(v);
     return Number.isFinite(n) && n >= 0 ? Math.round(n) : null;
 }
-// "Fábrica" e "Todos" não são máquinas: ficam fora do tempo de parada.
-const duracaoParada = row => ["fabrica", "todos"].includes(normalizarTexto(getEquipamento(row))) ? null : duracaoMin(row);
+// "Fábrica", "Todos" e ferramentas não são máquinas: ficam fora do tempo de parada.
+function duracaoParada(row) {
+    const nome = normalizarTexto(getEquipamento(row));
+    const fora = ["fabrica", "todos"].includes(nome) || equipamentos.some(e => e.ferramenta && normalizarTexto(e.nome) === nome);
+    return fora ? null : duracaoMin(row);
+}
 const diasEmAberto = row => diferencaDias(getDataCriacao(row) || getData(row));
 
 /* Grava um valor no nome padrão da coluna e em todas as colunas equivalentes
@@ -720,6 +724,7 @@ function contarManutencoes(nome) {
 const COLS_EQUIP = [
     { key: "nome", label: "Equipamento", val: e => e.nome },
     { key: "setor", label: "Setor", val: e => e.setor },
+    { key: "ferramenta", label: "Ferramenta", val: e => e.ferramenta ? "Sim" : "" },
     { key: "manut", label: "Manutenções", cls: "num", val: e => String(contarManutencoes(e.nome)), sort: e => contarManutencoes(e.nome) }
 ];
 
@@ -751,6 +756,7 @@ function abrirModalEquip(eq = null) {
     mostrarErroForm("erroEquip", "");
     $("equipNome").value = eq?.nome || "";
     $("equipSetor").value = eq?.setor || "";
+    $("equipFerramenta").checked = !!eq?.ferramenta;
     abrirModal("modalEquip");
     $("equipNome").focus();
 }
@@ -764,14 +770,14 @@ function salvarEquip(e) {
     if (repetido) return mostrarErroForm("erroEquip", "Já existe um equipamento com esse nome.");
 
     const i = editEquip ? equipamentos.indexOf(editEquip) : -1;
-    if (i !== -1) { equipamentos[i] = { nome, setor }; toast("Equipamento atualizado."); }
-    else { equipamentos.push({ nome, setor }); toast("Equipamento adicionado."); }
+    const ferramenta = $("equipFerramenta").checked;
+    if (i !== -1) { equipamentos[i] = { nome, setor, ferramenta }; toast("Equipamento atualizado."); }
+    else { equipamentos.push({ nome, setor, ferramenta }); toast("Equipamento adicionado."); }
     editEquip = null;
     selEquip = null;
     salvarEquipamentos();
     fecharModal("modalEquip");
-    atualizarListasAuxiliares();
-    renderEquip();
+    atualizarTudo();
 }
 
 function excluirEquip() {
@@ -1258,7 +1264,15 @@ function importarExcel(file, { silencioso = false } = {}) {
             const abaEquip = wb.SheetNames.find(n => normalizarTexto(n).includes("equip"));
             if (abaEquip) {
                 equipamentos = XLSX.utils.sheet_to_json(wb.Sheets[abaEquip], { defval: "" })
-                    .map(eq => ({ nome: String(eq.nome || eq.Equipamento || "").trim(), setor: String(eq.setor || eq.Setor || "").trim() }))
+                    .map(eq => {
+                        const nome = String(eq.nome || eq.Equipamento || "").trim();
+                        const marca = eq.Ferramenta ?? eq.ferramenta;
+                        // Arquivo antigo, sem a coluna: mantém a marca que já existia no app.
+                        const ferramenta = marca === undefined
+                            ? equipamentos.some(e => e.ferramenta && normalizarTexto(e.nome) === normalizarTexto(nome))
+                            : /^(true|sim|1)$/i.test(String(marca).trim());
+                        return { nome, setor: String(eq.setor || eq.Setor || "").trim(), ferramenta };
+                    })
                     .filter(eq => eq.nome);
             }
             const abaEstoque = wb.SheetNames.find(n => normalizarTexto(n).includes("estoque"));
@@ -1319,16 +1333,30 @@ function exportarExcel() {
     const wb = XLSX.utils.book_new();
     const ehData = col => /(data|hora|inicio|conclusao|fim)/.test(normalizarTexto(col));
 
+    // Colunas na ordem do formulário. Início/conclusão antigos saem: o tempo de paragem os substitui.
+    // Outras colunas trazidas do Excel original são mantidas no fim.
+    const campos = {
+        "Data de Criação": r => excelDateToJSDate(getDataCriacao(r) || getData(r)) || "",
+        "Manutenção": r => getManutencao(r) || "",
+        "Equipamento": r => getEquipamento(r) || "",
+        "Setor": r => getSetor(r) || "",
+        "Tipo de Manutenção": r => getTipo(r) || "",
+        "Tipo de Falha": r => getFalha(r) || "",
+        "Frequencia": r => getFrequencia(r) || "",
+        "Estado": r => getEstado(r) || "Pendente",
+        [COL_PARAGEM]: r => duracaoMin(r) ?? ""
+    };
+    const antigas = /inicio|conclusao|hora final|fim defeito|^(hora )?fim$/;
     const linhas = dados.map(row => {
-        const copia = { ...row };
-        Object.keys(copia).forEach(col => {
-            if (!ehData(col)) return;
-            const d = excelDateToJSDate(copia[col]);
-            if (d) copia[col] = d;
-        });
+        const copia = {};
+        for (const [col, valor] of Object.entries(campos)) copia[col] = valor(row);
+        for (const [col, valor] of Object.entries(row)) {
+            if (col in copia || antigas.test(normalizarTexto(col))) continue;
+            copia[col] = (ehData(col) && excelDateToJSDate(valor)) || valor;
+        }
         return copia;
     });
-    const ws1 = XLSX.utils.json_to_sheet(linhas);
+    const ws1 = XLSX.utils.json_to_sheet(linhas, { header: Object.keys(campos) });
     if (ws1["!ref"]) {
         const r = XLSX.utils.decode_range(ws1["!ref"]);
         for (let c = r.s.c; c <= r.e.c; c++) {
@@ -1336,7 +1364,7 @@ function exportarExcel() {
             if (!cab || !ehData(cab.v)) continue;
             for (let l = r.s.r + 1; l <= r.e.r; l++) {
                 const cel = ws1[XLSX.utils.encode_cell({ r: l, c })];
-                if (cel) cel.z = "dd/mm/yyyy hh:mm";
+                if (cel && cel.t !== "s") cel.z = "dd/mm/yyyy";
             }
         }
     }
@@ -1344,7 +1372,9 @@ function exportarExcel() {
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(estoque.map(i => ({
         "Item": i.nome, "Número Série": i.serie, "Equipamento": i.equipamento, "Local": i.local, "Quantidade": i.quantidade
     }))), "Estoque");
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(equipamentos), "Equipamentos");
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(equipamentos.map(e => ({
+        "Equipamento": e.nome, "Setor": e.setor, "Ferramenta": e.ferramenta ? "Sim" : "Não"
+    })), { header: ["Equipamento", "Setor", "Ferramenta"] }), "Equipamentos");
     XLSX.writeFile(wb, "dados_manutencao.xlsx");
     toast("Excel exportado.");
 }
