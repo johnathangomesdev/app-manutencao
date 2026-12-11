@@ -274,7 +274,7 @@ function paginaDoHash() {
 function mostrarPagina(pagina) {
     document.querySelectorAll(".page").forEach(s => { s.hidden = s.id !== "pg-" + pagina; });
     window.scrollTo(0, 0);
-    document.querySelectorAll(".sidebar a").forEach(a => {
+    document.querySelectorAll(".sidebar a[data-page]").forEach(a => {
         if (a.dataset.page === pagina) a.setAttribute("aria-current", "page");
         else a.removeAttribute("aria-current");
     });
