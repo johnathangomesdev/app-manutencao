@@ -183,7 +183,7 @@ function duracaoMin(row) {
 // "Fábrica", "Todos" e ferramentas não são máquinas: ficam fora do tempo de parada.
 function duracaoParada(row) {
     const nome = normalizarTexto(getEquipamento(row));
-    const fora = ["fabrica", "todos"].includes(nome) || equipamentos.some(e => e.ferramenta && normalizarTexto(e.nome) === nome);
+    const fora = ["fabrica", "todos"].includes(nome) || nome.includes("ferramenta") || equipamentos.some(e => e.ferramenta && normalizarTexto(e.nome) === nome);
     return fora ? null : duracaoMin(row);
 }
 const diasEmAberto = row => diferencaDias(getDataCriacao(row) || getData(row));
