@@ -1052,11 +1052,6 @@ function criarGraficoParada({ ano, ref }, lista, tipo) {
     const dia = tipo === "dia" ? `${dois(Number($("diaFiltro").value))}/${dois(mes + 1)}/${ano}` : null;
     $("paradaSub").textContent = tipo === "ano" ? `Tempo total parado por máquina em ${ano}`
         : `Tempo total parado por máquina em ${dia || `${MESES[mes]}/${ano}`}`;
-    // As barras são o total; a média por parada do período vai na legenda.
-    const media = maq => {
-        const ps = meses.map(m => maq.meses[m]).filter(Boolean);
-        return formatarDuracao(Math.round(ps.reduce((s, p) => s + p.total, 0) / ps.reduce((s, p) => s + p.n, 0)));
-    };
 
     return new Chart($("paradaMensal"), {
         type: "bar",
@@ -1066,7 +1061,7 @@ function criarGraficoParada({ ano, ref }, lista, tipo) {
                 // shortcut: CORES tem 10 cores; com mais máquinas elas se repetem (filtro por máquina se incomodar).
                 ...maquinas.map((maq, i) => ({
                     type: "bar",
-                    label: `${maq.nome} (média ${media(maq)})`,
+                    label: maq.nome,
                     data: meses.map(m => maq.meses[m] ? horas(maq.meses[m].total) : null),
                     backgroundColor: CORES[i % CORES.length],
                     borderColor: meses.map(m => ref && ref.mes === m ? "#1e293b" : "transparent"),
