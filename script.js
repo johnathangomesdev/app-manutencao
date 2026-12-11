@@ -183,6 +183,8 @@ const estaConcluida = row => normalizarTexto(getEstado(row)).includes("concl");
 const inicioDe = row => getHoraInicio(row) || getData(row);
 const conclusaoDe = row => getHoraConclusao(row) || getDataConclusao(row);
 const duracaoMin = row => calcularMinutosEntre(inicioDe(row), conclusaoDe(row));
+// "Fábrica" e "Todos" não são máquinas: ficam fora do tempo de parada.
+const duracaoParada = row => ["fabrica", "todos"].includes(normalizarTexto(getEquipamento(row))) ? null : duracaoMin(row);
 const diasEmAberto = row => diferencaDias(getDataCriacao(row) || getData(row));
 
 /* Grava um valor no nome padrão da coluna e em todas as colunas equivalentes
@@ -913,7 +915,7 @@ function processarDashboard(lista, tipo) {
 
         if (estaConcluida(row)) {
             concluidas++;
-            const m = duracaoMin(row);
+            const m = duracaoParada(row);
             if (m !== null) { totalMin += m; comDuracao++; }
         } else {
             pendentes++;
@@ -949,7 +951,7 @@ function paradaDoMes(ano, mes) {
         if (!estaConcluida(r)) return;
         const d = excelDateToJSDate(getData(r));
         if (!d || d.getFullYear() !== ano || d.getMonth() !== mes) return;
-        const m = duracaoMin(r);
+        const m = duracaoParada(r);
         if (m === null) return;
         total += m;
         n++;
@@ -1026,7 +1028,7 @@ function paradaPorMaquina(lista) {
         if (!estaConcluida(r)) return;
         const d = excelDateToJSDate(getData(r));
         if (!d) return;
-        const min = duracaoMin(r);
+        const min = duracaoParada(r);
         if (min === null) return;
         const nome = String(getEquipamento(r) || "Não informado").trim();
         const chave = normalizarTexto(nome);
