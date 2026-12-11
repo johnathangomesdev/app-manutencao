@@ -507,6 +507,13 @@ function opcoesEquipamentos() {
         .map(e => ({ valor: e.nome, texto: e.setor ? `${e.nome} — ${e.setor}` : e.nome }));
 }
 
+// Preventivas e melhorias (inclui rondas) não são falhas.
+const contaComoFalha = tipo => !/preventiva|melhoria/.test(normalizarTexto(tipo));
+
+function atualizarCampoFalha() {
+    $("campoFalha").hidden = !contaComoFalha($("novoTipo").value);
+}
+
 function atualizarCampoFrequencia() {
     const preventiva = normalizarTexto($("novoTipo").value).includes("preventiva");
     $("campoFrequencia").hidden = !preventiva && !$("novoFrequencia").value;
@@ -539,6 +546,7 @@ function abrirModalManut(row = null) {
         $("novoDataCriacao").value = formatarDataInput(new Date());
     }
     atualizarCampoFrequencia();
+    atualizarCampoFalha();
     abrirModal("modalManut");
     $("novoManutencao").focus();
 }
@@ -568,7 +576,7 @@ function salvarManut(e) {
         equipamento: v("novoEquipamento"),
         setor: v("novoSetor"),
         tipo: v("novoTipo"),
-        falha: v("novoFalha"),
+        falha: contaComoFalha(v("novoTipo")) ? v("novoFalha") : "",
         frequencia: v("novoFrequencia"),
         estado
     };
@@ -894,8 +902,10 @@ function processarDashboard(lista, tipo) {
     lista.forEach(row => {
         const t = getTipo(row) || "Não informado";
         contar(tipos, t);
-        contar(falhas, getFalha(row) || "Não informado");
-        contar(setores, getSetor(row) || "Não informado");
+        if (contaComoFalha(t)) {
+            contar(falhas, getFalha(row) || "Não informado");
+            contar(setores, getSetor(row) || "Não informado");
+        }
         if (normalizarTexto(t).includes("corretiva")) contar(corretivas, getEquipamento(row) || "Não informado");
 
         const d = excelDateToJSDate(getData(row));
@@ -924,7 +934,7 @@ function processarDashboard(lista, tipo) {
         criarGraficoPrincipal("porPeriodo", rotulos, serie, titulos, tituloGrafico),
         criarRosca("tipoIntervencao", tipos, "Tipos de intervenção"),
         criarRosca("tipoFalha", falhas, "Tipos de falha"),
-        criarBarras("setor", setores, "Manutenções por setor"),
+        criarBarras("setor", setores, "Falhas por setor"),
         criarBarras("corretivaEquipamento", corretivas, "Corretivas por equipamento (top 10)", { horizontal: true, top: 10 }),
         criarGraficoParada(parada, lista, tipo)
     );
@@ -1384,6 +1394,7 @@ function ligarEventos() {
     $("btnExcluirManut").addEventListener("click", excluirManut);
     $("formManut").addEventListener("submit", salvarManut);
     $("novoTipo").addEventListener("change", atualizarCampoFrequencia);
+    $("novoTipo").addEventListener("change", atualizarCampoFalha);
     $("novoEquipamento").addEventListener("change", e => {
         const eq = equipamentos.find(x => x.nome === e.target.value);
         if (eq?.setor) definirSelect($("novoSetor"), eq.setor);

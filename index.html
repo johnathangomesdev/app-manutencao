@@ -36,7 +36,7 @@
         <span>Equipamentos</span>
     </a>
     <!-- Atualizar a cada publicação. -->
-    <small class="versao">v1.1.0</small>
+    <small class="versao">v1.2.0</small>
 </nav>
 
 <main class="content">
@@ -118,7 +118,7 @@
                 <div class="card chart chart-main"><canvas id="porPeriodo" aria-label="Manutenções por período" role="img"></canvas></div>
                 <div class="card chart"><canvas id="tipoIntervencao" aria-label="Tipos de intervenção" role="img"></canvas></div>
                 <div class="card chart"><canvas id="tipoFalha" aria-label="Tipos de falha" role="img"></canvas></div>
-                <div class="card chart"><canvas id="setor" aria-label="Manutenções por setor" role="img"></canvas></div>
+                <div class="card chart"><canvas id="setor" aria-label="Falhas por setor" role="img"></canvas></div>
                 <div class="card chart"><canvas id="corretivaEquipamento" aria-label="Corretivas por equipamento" role="img"></canvas></div>
 
                 <!-- Tempo de parada: comparação entre os meses -->
@@ -250,7 +250,7 @@
                     <option>Melhoria</option>
                 </select>
             </div>
-            <div class="field">
+            <div class="field" id="campoFalha">
                 <label for="novoFalha">Tipo de falha</label>
                 <select id="novoFalha">
                     <option value="">— Selecionar —</option>
