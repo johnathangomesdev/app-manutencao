@@ -319,9 +319,6 @@ input:focus, select:focus, textarea:focus {
 
 .mini-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 6px; color: var(--muted); font-size: 11px; }
 .mini-legend span { display: inline-flex; align-items: center; gap: 5px; }
-.dot-down { background: #10b981; border-color: #10b981; }
-.dot-up { background: #ef4444; border-color: #ef4444; }
-.dot-none { background: #94a3b8; border-color: #94a3b8; }
 .dash { display: inline-block; width: 16px; border-top: 2px dashed #64748b; }
 
 .trend { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; text-align: right; white-space: nowrap; }

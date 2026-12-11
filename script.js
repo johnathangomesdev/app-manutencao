@@ -789,8 +789,7 @@ if (window.Chart) {
     Chart.register({
         id: "semDados",
         afterDraw(chart) {
-            const ds = chart.data.datasets[0];
-            if (ds && ds.data.some(v => v > 0)) return;
+            if (chart.data.datasets.some(ds => ds.data.some(v => v > 0))) return;
             const { ctx, chartArea: a } = chart;
             if (!a) return;
             ctx.save();
@@ -976,7 +975,7 @@ function atualizarResumoParada(tipo) {
     const anterior = ref ? mesAnteriorComDados(ref.ano, ref.mes) : null;
     const v = variacao(ref, anterior);
 
-    $("paradaSub").textContent = `Comparação entre os meses de ${ano}`;
+    $("paradaSub").textContent = `Comparação entre máquinas e meses de ${ano}`;
     $("paradaRef").textContent = ref ? `Média em ${nomeMes(ref)}` : "Sem paradas registradas";
     $("paradaValor").textContent = ref ? formatarDuracao(ref.media) : "—";
 
@@ -1006,38 +1005,57 @@ function atualizarResumoParada(tipo) {
     }
     $("paradaTendencia").textContent = tendencia;
 
-    return { ano, meses, ref, mediaAno: comDados.length ? Math.round(comDados.reduce((s, p) => s + p.total, 0) / comDados.reduce((s, p) => s + p.n, 0)) : null };
+    return { ano, ref, mediaAno: comDados.length ? Math.round(comDados.reduce((s, p) => s + p.total, 0) / comDados.reduce((s, p) => s + p.n, 0)) : null };
 }
 
-function criarGraficoParada({ ano, meses, ref, mediaAno }) {
-    const horas = m => m === null ? null : Math.round(m / 6) / 10;
-    // Cor de cada mês: verde se caiu em relação ao mês anterior com dados, vermelho se subiu.
-    const anteriores = meses.map(p => p.n ? mesAnteriorComDados(p.ano, p.mes) : null);
-    const cores = meses.map((p, i) => {
-        const v = variacao(p, anteriores[i]);
-        return v === null ? "#94a3b8" : v <= 0 ? "#10b981" : "#ef4444";
+// Soma e quantidade de paradas do ano, por máquina → mês → tipo.
+function paradaPorMaquina(ano) {
+    const maquinas = new Map();
+    const somar = (alvo, min) => { alvo.total += min; alvo.n++; };
+    dados.forEach(r => {
+        if (!estaConcluida(r)) return;
+        const d = excelDateToJSDate(getData(r));
+        if (!d || d.getFullYear() !== ano) return;
+        const min = duracaoMin(r);
+        if (min === null) return;
+        const nome = String(getEquipamento(r) || "Não informado").trim();
+        const chave = normalizarTexto(nome);
+        if (!maquinas.has(chave)) maquinas.set(chave, { nome, meses: [] });
+        const mes = maquinas.get(chave).meses[d.getMonth()] ||= { total: 0, n: 0, tipos: {} };
+        somar(mes, min);
+        somar(mes.tipos[getTipo(r) || "Não informado"] ||= { total: 0, n: 0 }, min);
     });
+    return [...maquinas.values()].sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"));
+}
+
+function criarGraficoParada({ ano, ref, mediaAno }) {
+    const horas = m => m === null ? null : Math.round(m / 6) / 10;
+    const paradas = n => `${n} ${n === 1 ? "parada" : "paradas"}`;
+    const maquinas = paradaPorMaquina(ano);
 
     return new Chart($("paradaMensal"), {
         type: "bar",
         data: {
             labels: MESES,
             datasets: [
-                {
+                // shortcut: CORES tem 10 cores; com mais máquinas elas se repetem (filtro por máquina se incomodar).
+                ...maquinas.map((maq, i) => ({
                     type: "bar",
-                    label: "Média de parada",
-                    data: meses.map(p => horas(p.media)),
-                    backgroundColor: cores,
-                    borderColor: meses.map(p => p === ref ? "#1e293b" : "transparent"),
-                    borderWidth: 2,
-                    borderRadius: 4,
-                    maxBarThickness: 46
-                },
+                    label: maq.nome,
+                    data: MESES.map((_, m) => maq.meses[m] ? horas(maq.meses[m].total / maq.meses[m].n) : null),
+                    backgroundColor: CORES[i % CORES.length],
+                    borderColor: MESES.map((_, m) => ref && ref.mes === m ? "#1e293b" : "transparent"),
+                    borderWidth: 1,
+                    borderRadius: 3,
+                    maxBarThickness: 28,
+                    skipNull: true
+                })),
                 {
                     type: "line",
-                    label: "Média do ano",
-                    data: meses.map(() => horas(mediaAno)),
+                    label: "Média geral do ano",
+                    data: MESES.map(() => horas(mediaAno)),
                     borderColor: "#64748b",
+                    backgroundColor: "transparent",
                     borderWidth: 1.5,
                     borderDash: [6, 4],
                     pointRadius: 0,
@@ -1049,20 +1067,18 @@ function criarGraficoParada({ ano, meses, ref, mediaAno }) {
             responsive: true,
             maintainAspectRatio: false,
             plugins: {
-                legend: { display: false },
+                legend: { position: "bottom", labels: { usePointStyle: true, boxHeight: 8 } },
                 tooltip: {
-                    filter: item => item.datasetIndex === 0,
+                    filter: item => item.datasetIndex < maquinas.length,
                     callbacks: {
-                        title: itens => `${MESES[itens[0].dataIndex]}/${ano}`,
+                        title: itens => itens.length ? `${itens[0].dataset.label} — ${MESES[itens[0].dataIndex]}/${ano}` : "",
                         label: c => {
-                            const p = meses[c.dataIndex], ant = anteriores[c.dataIndex], v = variacao(p, ant);
-                            const linhas = [
-                                ` Média: ${formatarDuracao(p.media)} por parada`,
-                                ` ${p.n} ${p.n === 1 ? "parada" : "paradas"}, total ${formatarDuracao(p.total)}`
+                            const p = maquinas[c.datasetIndex].meses[c.dataIndex];
+                            return [
+                                ` Média: ${formatarDuracao(Math.round(p.total / p.n))} por parada`,
+                                ` ${paradas(p.n)}, total ${formatarDuracao(p.total)}`,
+                                ...Object.entries(p.tipos).map(([t, v]) => ` • ${t}: ${paradas(v.n)}, ${formatarDuracao(v.total)}`)
                             ];
-                            if (v !== null) linhas.push(` ${v < 0 ? "▼" : v > 0 ? "▲" : "="} ${Math.abs(v)}% vs ${nomeMes(ant)}`);
-                            if (mediaAno !== null) linhas.push(` Média do ano: ${formatarDuracao(mediaAno)}`);
-                            return linhas;
                         }
                     }
                 }
