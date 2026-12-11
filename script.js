@@ -1015,7 +1015,7 @@ function atualizarResumoParada(tipo) {
     }
     $("paradaTendencia").textContent = tendencia;
 
-    return { ano, ref, mediaAno: comDados.length ? Math.round(comDados.reduce((s, p) => s + p.total, 0) / comDados.reduce((s, p) => s + p.n, 0)) : null };
+    return { ano, ref };
 }
 
 // Soma e quantidade de paradas da lista (um ano ou menos), por máquina → mês → tipo.
@@ -1038,7 +1038,7 @@ function paradaPorMaquina(lista) {
     return [...maquinas.values()].sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"));
 }
 
-function criarGraficoParada({ ano, ref, mediaAno }, lista, tipo) {
+function criarGraficoParada({ ano, ref }, lista, tipo) {
     const horas = m => m === null ? null : Math.round(m / 6) / 10;
     const paradas = n => `${n} ${n === 1 ? "parada" : "paradas"}`;
     const maquinas = paradaPorMaquina(lista);
@@ -1046,8 +1046,13 @@ function criarGraficoParada({ ano, ref, mediaAno }, lista, tipo) {
     const mes = Number($("mesFiltro").value);
     const meses = tipo === "ano" ? MESES.map((_, m) => m) : [mes];
     const dia = tipo === "dia" ? `${dois(Number($("diaFiltro").value))}/${dois(mes + 1)}/${ano}` : null;
-    $("paradaSub").textContent = tipo === "ano" ? `Comparação entre máquinas e meses de ${ano}`
-        : `Máquinas em ${dia || `${MESES[mes]}/${ano}`}`;
+    $("paradaSub").textContent = tipo === "ano" ? `Tempo total parado por máquina em ${ano}`
+        : `Tempo total parado por máquina em ${dia || `${MESES[mes]}/${ano}`}`;
+    // As barras são o total; a média por parada do período vai na legenda.
+    const media = maq => {
+        const ps = meses.map(m => maq.meses[m]).filter(Boolean);
+        return formatarDuracao(Math.round(ps.reduce((s, p) => s + p.total, 0) / ps.reduce((s, p) => s + p.n, 0)));
+    };
 
     return new Chart($("paradaMensal"), {
         type: "bar",
@@ -1057,28 +1062,15 @@ function criarGraficoParada({ ano, ref, mediaAno }, lista, tipo) {
                 // shortcut: CORES tem 10 cores; com mais máquinas elas se repetem (filtro por máquina se incomodar).
                 ...maquinas.map((maq, i) => ({
                     type: "bar",
-                    label: maq.nome,
-                    data: meses.map(m => maq.meses[m] ? horas(maq.meses[m].total / maq.meses[m].n) : null),
+                    label: `${maq.nome} (média ${media(maq)})`,
+                    data: meses.map(m => maq.meses[m] ? horas(maq.meses[m].total) : null),
                     backgroundColor: CORES[i % CORES.length],
                     borderColor: meses.map(m => ref && ref.mes === m ? "#1e293b" : "transparent"),
                     borderWidth: 1,
                     borderRadius: 3,
                     maxBarThickness: 28,
                     skipNull: true
-                })),
-                {
-                    type: "line",
-                    label: "Média geral do ano",
-                    data: meses.map(() => horas(mediaAno)),
-                    borderColor: "#64748b",
-                    backgroundColor: "transparent",
-                    borderWidth: 1.5,
-                    borderDash: [6, 4],
-                    // Com um só período não há linha: mostra um traço no lugar.
-                    pointStyle: "line",
-                    pointRadius: meses.length > 1 ? 0 : 20,
-                    pointHitRadius: 0
-                }
+                }))
             ]
         },
         options: {
@@ -1087,14 +1079,13 @@ function criarGraficoParada({ ano, ref, mediaAno }, lista, tipo) {
             plugins: {
                 legend: { position: "bottom", labels: { usePointStyle: true, boxHeight: 8 } },
                 tooltip: {
-                    filter: item => item.datasetIndex < maquinas.length,
                     callbacks: {
-                        title: itens => itens.length ? `${itens[0].dataset.label} — ${dia || `${MESES[meses[itens[0].dataIndex]]}/${ano}`}` : "",
+                        title: itens => itens.length ? `${maquinas[itens[0].datasetIndex].nome} — ${dia || `${MESES[meses[itens[0].dataIndex]]}/${ano}`}` : "",
                         label: c => {
                             const p = maquinas[c.datasetIndex].meses[meses[c.dataIndex]];
                             return [
+                                ` Total parado: ${formatarDuracao(p.total)} (${paradas(p.n)})`,
                                 ` Média: ${formatarDuracao(Math.round(p.total / p.n))} por parada`,
-                                ` ${paradas(p.n)}, total ${formatarDuracao(p.total)}`,
                                 ...Object.entries(p.tipos).map(([t, v]) => ` • ${t}: ${paradas(v.n)}, ${formatarDuracao(v.total)}`)
                             ];
                         }
