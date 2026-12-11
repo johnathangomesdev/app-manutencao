@@ -36,7 +36,7 @@
         <span>Equipamentos</span>
     </a>
     <!-- Atualizar a cada publicação. -->
-    <small class="versao">v1.3.1</small>
+    <small class="versao">v1.4.0</small>
 </nav>
 
 <main class="content">
@@ -97,7 +97,7 @@
                 <div class="card kpi kpi-tempo">
                     <span class="kpi-label">Tempo médio de parada</span>
                     <b class="kpi-value" id="tempoResposta">0h</b>
-                    <small>Do início até a conclusão</small>
+                    <small>Tempo de paragem informado</small>
                 </div>
 
                 <div class="card kpi kpi-meta">
@@ -279,12 +279,12 @@
                 <input type="date" id="novoDataCriacao">
             </div>
             <div class="field">
-                <label for="novoHoraInicio">Início</label>
-                <input type="datetime-local" id="novoHoraInicio">
+                <label for="novoParagemHoras">Tempo de paragem (horas)</label>
+                <input type="number" id="novoParagemHoras" min="0" step="1" inputmode="numeric" placeholder="0">
             </div>
             <div class="field">
-                <label for="novoHoraConclusao">Conclusão</label>
-                <input type="datetime-local" id="novoHoraConclusao">
+                <label for="novoParagemMin">Tempo de paragem (minutos)</label>
+                <input type="number" id="novoParagemMin" min="0" step="1" inputmode="numeric" placeholder="0">
             </div>
         </div>
         <p class="form-erro" id="erroManut" role="alert" hidden></p>

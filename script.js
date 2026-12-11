@@ -31,7 +31,7 @@ let selManut = null, selItem = null, selEquip = null;    // linha selecionada em
 let editManut = null, editItem = null, editEquip = null; // registro aberto no formulário (null = novo)
 const ordem = {
     pendentes: { col: "criacao", dir: "asc" },     // mais antigas (mais atrasadas) primeiro
-    historico: { col: "conclusao", dir: "desc" },  // mais recentes primeiro
+    historico: { col: "criacao", dir: "desc" },  // mais recentes primeiro
     estoque: { col: null, dir: "asc" },
     equipamentos: { col: null, dir: "asc" }
 };
@@ -93,19 +93,9 @@ function formatarData(valor) {
     return d ? `${dois(d.getDate())}/${dois(d.getMonth() + 1)}/${d.getFullYear()}` : "";
 }
 
-function formatarDataHora(valor) {
-    const d = excelDateToJSDate(valor);
-    return d ? `${formatarData(d)} ${dois(d.getHours())}:${dois(d.getMinutes())}` : "";
-}
-
 function formatarDataInput(valor) {
     const d = excelDateToJSDate(valor);
     return d ? `${d.getFullYear()}-${dois(d.getMonth() + 1)}-${dois(d.getDate())}` : "";
-}
-
-function formatarDataHoraInput(valor) {
-    const d = excelDateToJSDate(valor);
-    return d ? `${formatarDataInput(d)}T${dois(d.getHours())}:${dois(d.getMinutes())}` : "";
 }
 
 function timestamp(valor) {
@@ -151,7 +141,7 @@ function detectarColuna(row, nomes) {
 function getData(row) {
     if (row["Data de Inserção"]) return row["Data de Inserção"];
     if (row["Hora de Início"]) return row["Hora de Início"];
-    return detectarColuna(row, ["data de insercao", "data", "hora de inicio"]) || null;
+    return detectarColuna(row, ["data de insercao", "data", "hora de inicio"]) || row["Data de Criação"] || null;
 }
 const getDataCriacao = row => row["Data de Criação"] || detectarColuna(row, ["data de criacao", "data de insercao"]);
 const getEquipamento = row => detectarColuna(row, ["equipamento", "maquina"]);
@@ -182,7 +172,14 @@ const getHoraConclusao = row => detectarColuna(row, ["hora de conclusao", "hora 
 const estaConcluida = row => normalizarTexto(getEstado(row)).includes("concl");
 const inicioDe = row => getHoraInicio(row) || getData(row);
 const conclusaoDe = row => getHoraConclusao(row) || getDataConclusao(row);
-const duracaoMin = row => calcularMinutosEntre(inicioDe(row), conclusaoDe(row));
+const COL_PARAGEM = "Tempo de Paragem (min)";
+// Vale o tempo informado; registros antigos (início e conclusão) são calculados.
+function duracaoMin(row) {
+    const v = row[COL_PARAGEM];
+    if (v === undefined || v === null || String(v).trim() === "") return calcularMinutosEntre(inicioDe(row), conclusaoDe(row));
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 0 ? Math.round(n) : null;
+}
 // "Fábrica" e "Todos" não são máquinas: ficam fora do tempo de parada.
 const duracaoParada = row => ["fabrica", "todos"].includes(normalizarTexto(getEquipamento(row))) ? null : duracaoMin(row);
 const diasEmAberto = row => diferencaDias(getDataCriacao(row) || getData(row));
@@ -196,8 +193,7 @@ function definirTodos(row, teste, chavePadrao, valor) {
 
 function aplicarCampos(row, c) {
     definirTodos(row, n => n.includes("data de criacao"), "Data de Criação", c.criacao);
-    definirTodos(row, n => n.includes("inicio"), "Hora de Início", c.inicio);
-    definirTodos(row, n => n.includes("conclusao") || n === "fim" || n.includes("fim defeito") || n.includes("hora final"), "Hora de Conclusão", c.conclusao);
+    row[COL_PARAGEM] = c.paragem;
     definirTodos(row, n => n === "manutencao", "Manutenção", c.descricao);
     definirTodos(row, n => n.includes("equipamento") || n.includes("maquina"), "Equipamento", c.equipamento);
     definirTodos(row, n => n.includes("setor") || n === "area", "Setor", c.setor);
@@ -217,6 +213,9 @@ function normalizarHorariosExistentes() {
         }
         const conclusao = excelDateToJSDate(getDataConclusao(row));
         if (conclusao && !getHoraConclusao(row)) row["Hora de Conclusão"] = conclusao;
+        // Histórico: grava o tempo que já era calculado, na coluna nova.
+        const min = duracaoMin(row);
+        if (min !== null) row[COL_PARAGEM] = min;
     });
 }
 
@@ -438,8 +437,6 @@ function textoDias(d) {
 
 const COLS_MANUT = {
     criacao: { label: "Criação", val: r => formatarData(getDataCriacao(r)), sort: r => timestamp(getDataCriacao(r)), cls: "num" },
-    inicio: { label: "Início", val: r => formatarDataHora(getHoraInicio(r)), sort: r => timestamp(getHoraInicio(r)), cls: "num" },
-    conclusao: { label: "Conclusão", val: r => formatarDataHora(conclusaoDe(r)), sort: r => timestamp(conclusaoDe(r)), cls: "num" },
     duracao: { label: "Duração", val: r => { const m = duracaoMin(r); return m === null ? "" : formatarDuracao(m); }, sort: r => duracaoMin(r) ?? -1, cls: "num" },
     descricao: { label: "Descrição", val: r => getManutencao(r) || "", cls: "col-desc" },
     equipamento: { label: "Equipamento", val: r => getEquipamento(r) || "" },
@@ -459,8 +456,8 @@ const COLS_MANUT = {
 };
 
 const COLUNAS_ABA = {
-    pendentes: ["criacao", "inicio", "descricao", "equipamento", "setor", "tipo", "falha", "atraso"],
-    historico: ["criacao", "inicio", "conclusao", "duracao", "descricao", "equipamento", "setor", "tipo", "falha"]
+    pendentes: ["criacao", "descricao", "equipamento", "setor", "tipo", "falha", "atraso"],
+    historico: ["criacao", "duracao", "descricao", "equipamento", "setor", "tipo", "falha"]
 };
 
 function renderManut() {
@@ -538,8 +535,9 @@ function abrirModalManut(row = null) {
         definirSelect($("novoFrequencia"), getFrequencia(row));
         definirSelect($("novoEstado"), estaConcluida(row) ? "Concluído" : "Pendente");
         $("novoDataCriacao").value = formatarDataInput(getDataCriacao(row));
-        $("novoHoraInicio").value = formatarDataHoraInput(getHoraInicio(row));
-        $("novoHoraConclusao").value = formatarDataHoraInput(conclusaoDe(row));
+        const min = duracaoMin(row);
+        $("novoParagemHoras").value = min === null ? "" : Math.floor(min / 60);
+        $("novoParagemMin").value = min === null ? "" : min % 60;
     } else {
         $("formManut").reset();
         $("novoEquipamento").value = "";
@@ -557,23 +555,26 @@ function salvarManut(e) {
     e.preventDefault();
     const v = id => $(id).value;
     const estado = v("novoEstado") || "Pendente";
-    const criacao = v("novoDataCriacao") ? excelDateToJSDate(v("novoDataCriacao")) : new Date();
-    const inicio = v("novoHoraInicio") ? excelDateToJSDate(v("novoHoraInicio")) : null;
-    const conclusao = v("novoHoraConclusao") ? excelDateToJSDate(v("novoHoraConclusao")) : null;
+    // Data não alterada: mantém o valor gravado (e o horário, nos registros antigos).
+    const mesmaData = editManut && v("novoDataCriacao") === formatarDataInput(getDataCriacao(editManut));
+    const criacao = mesmaData ? excelDateToJSDate(getDataCriacao(editManut))
+        : v("novoDataCriacao") ? excelDateToJSDate(v("novoDataCriacao")) : new Date();
+    const horas = Number(v("novoParagemHoras")), minutos = Number(v("novoParagemMin"));
+    const semTempo = v("novoParagemHoras") === "" && v("novoParagemMin") === "";
+    // badInput: o navegador devolve "" quando o que foi digitado não é número.
+    const invalido = ["novoParagemHoras", "novoParagemMin"].some(id => $(id).validity.badInput)
+        || ![horas, minutos].every(n => Number.isInteger(n) && n >= 0);
 
     let erro = "";
     if (!v("novoEquipamento")) erro = "Escolha o equipamento.";
     else if (!criacao) erro = "A data de criação é inválida.";
-    else if (v("novoHoraInicio") && !inicio) erro = "A data de início é inválida.";
-    else if (v("novoHoraConclusao") && !conclusao) erro = "A data de conclusão é inválida.";
-    else if (inicio && conclusao && conclusao < inicio) erro = "A conclusão não pode ser antes do início.";
-    else if (estado === "Concluído" && (!inicio || !conclusao)) erro = "Para marcar como Concluído, preencha o início e a conclusão.";
+    else if (invalido) erro = "O tempo de paragem deve usar números inteiros, sem negativos.";
+    else if (estado === "Concluído" && semTempo) erro = "Para marcar como Concluído, preencha o tempo de paragem.";
     if (erro) return mostrarErroForm("erroManut", erro);
 
     const campos = {
         criacao,
-        inicio: inicio || "",
-        conclusao: conclusao || "",
+        paragem: semTempo ? "" : horas * 60 + minutos,
         descricao: v("novoManutencao").trim(),
         equipamento: v("novoEquipamento"),
         setor: v("novoSetor"),
@@ -584,13 +585,14 @@ function salvarManut(e) {
     };
 
     if (editManut && dados.includes(editManut)) {
+        // Data corrigida: o início/conclusão antigos deixariam o registro no dia errado.
+        if (!mesmaData) definirTodos(editManut, n => n.includes("inicio") || n.includes("conclusao"), "Hora de Início", "");
         aplicarCampos(editManut, campos);
         toast("Manutenção atualizada.");
     } else {
         dados.push({
             "Data de Criação": campos.criacao,
-            "Hora de Início": campos.inicio,
-            "Hora de Conclusão": campos.conclusao,
+            [COL_PARAGEM]: campos.paragem,
             "Manutenção": campos.descricao,
             "Equipamento": campos.equipamento,
             "Setor": campos.setor,
@@ -944,7 +946,7 @@ function processarDashboard(lista, tipo) {
 
 /* ---------- Tempo de parada: comparação entre os meses ---------- */
 
-// Média, total e quantidade de paradas (manutenções concluídas com início e conclusão) de um mês.
+// Média, total e quantidade de paradas (manutenções concluídas com tempo de paragem) de um mês.
 function paradaDoMes(ano, mes) {
     let total = 0, n = 0;
     dados.forEach(r => {
@@ -1391,9 +1393,6 @@ function ligarEventos() {
     $("novoEquipamento").addEventListener("change", e => {
         const eq = equipamentos.find(x => x.nome === e.target.value);
         if (eq?.setor) definirSelect($("novoSetor"), eq.setor);
-    });
-    $("novoEstado").addEventListener("change", e => {
-        if (e.target.value === "Concluído" && !$("novoHoraConclusao").value) $("novoHoraConclusao").value = formatarDataHoraInput(new Date());
     });
 
     // Estoque
