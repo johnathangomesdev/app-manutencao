@@ -84,6 +84,7 @@ function obterToken(silencioso = false) {
                 tokenAcesso = r.access_token;
                 tokenExpira = Date.now() + (Number(r.expires_in) - 60) * 1000;
                 localStorage.setItem(CHAVE_SESSAO, "1");
+                carregarPerfil();
                 resolverToken.ok(tokenAcesso);
             },
             error_callback: e => resolverToken.falha(new Error(e?.type || "popup_closed"))
@@ -91,6 +92,31 @@ function obterToken(silencioso = false) {
         tokenCliente.requestAccessToken({ prompt: silencioso ? "none" : "" });
     })).finally(() => { pedidoToken = null; atualizarBotoesSync(); });
     return pedidoToken;
+}
+
+/* ---------- Avatar da conta Google ---------- */
+const CHAVE_PERFIL = "drive_perfil";
+
+function mostrarAvatar(p) {
+    const el = $("avatar");
+    el.hidden = !p;
+    if (!p) return;
+    el.textContent = (p.nome || p.email || "?").trim().charAt(0).toUpperCase();   // inicial, caso a foto não carregue
+    el.style.backgroundImage = p.foto ? `url("${p.foto}")` : "";
+    el.title = `${p.nome || ""} ${p.email ? `(${p.email})` : ""}`.trim();
+    el.setAttribute("aria-label", `Conta Google: ${el.title}`);
+}
+
+// A API do Drive devolve nome, email e foto da conta com o escopo drive.file (sem pedir mais permissões).
+async function carregarPerfil() {
+    try {
+        const r = await fetch("https://www.googleapis.com/drive/v3/about?fields=user(displayName,emailAddress,photoLink)", { headers: { Authorization: `Bearer ${tokenAcesso}` } });
+        if (!r.ok) return;
+        const u = (await r.json()).user || {};
+        const p = { nome: u.displayName, email: u.emailAddress, foto: u.photoLink };
+        localStorage.setItem(CHAVE_PERFIL, JSON.stringify(p));
+        mostrarAvatar(p);
+    } catch { /* sem avatar: não é crítico */ }
 }
 
 /* ---------- Chamadas ao Drive ---------- */
@@ -266,6 +292,7 @@ function iniciarSync() {
     document.addEventListener("visibilitychange", () => {
         if (!document.hidden && idFicheiro() && localStorage.getItem(CHAVE_SESSAO) === "1") sincronizar();
     });
+    try { if (localStorage.getItem(CHAVE_SESSAO) === "1") mostrarAvatar(JSON.parse(localStorage.getItem(CHAVE_PERFIL))); } catch { /* perfil guardado inválido */ }
     atualizarBotoesSync();
     mostrarEstado(temPendente() ? "Alterações guardadas localmente — entre com Google para sincronizar" : "Google Drive não ligado");
     if (idFicheiro() && localStorage.getItem(CHAVE_SESSAO) === "1") sincronizar();   // tenta entrar sem popup

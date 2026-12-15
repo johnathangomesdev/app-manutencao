@@ -589,13 +589,18 @@ tbody tr.selecionada:hover { background: #dbeafe; box-shadow: inset 4px 0 var(--
 .toast.info { background: #334155; }
 
 /* ---------- Sincronização com o Google Drive ---------- */
-.sync-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; max-width: 1600px; margin: 0 auto 12px; }
-.sync-estado { margin-right: auto; color: var(--muted); font-size: 13px; font-weight: 600; }
+/* A barra é movida (JS) para dentro do .header-actions: botões lado a lado com Importar/Exportar. */
+.sync-bar { display: contents; }
+.sync-estado { align-self: center; max-width: 260px; color: var(--muted); font-size: 12px; font-weight: 600; line-height: 1.25; }
 .sync-estado.ok { color: var(--ok); }
 .sync-estado.aviso { color: #b45309; }
 .sync-estado.erro { color: var(--danger); }
-.sync-bar .btn { padding: 6px 12px; font-size: 13px; }
 
+.avatar {
+    display: grid; place-items: center; width: 36px; height: 36px; margin-bottom: 8px;
+    color: #fff; background: var(--primary) center / cover no-repeat; border-radius: 50%;
+    font-size: 15px; font-weight: 700; box-shadow: 0 2px 7px rgba(25, 45, 75, .18);
+}
 /* ---------- Telas menores ---------- */
 @media (max-width: 760px) {
     .sidebar {
@@ -610,6 +615,7 @@ tbody tr.selecionada:hover { background: #dbeafe; box-shadow: inset 4px 0 var(--
     }
 
     .sidebar .logo { width: 34px; height: 34px; margin: 0 4px 0 0; }
+    .avatar { width: 30px; height: 30px; margin: 0 4px 0 0; font-size: 13px; }
 
     .sidebar a[data-page] { flex: 1; padding: 6px 2px; font-size: 10px; }
 
