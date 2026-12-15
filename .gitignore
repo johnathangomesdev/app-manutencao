@@ -2,3 +2,4 @@ data/
 node_modules/
 *.tmp
 ID do client.txt
+client_secret_*.json
