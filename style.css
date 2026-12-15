@@ -588,6 +588,14 @@ tbody tr.selecionada:hover { background: #dbeafe; box-shadow: inset 4px 0 var(--
 .toast.erro { background: var(--danger); }
 .toast.info { background: #334155; }
 
+/* ---------- Sincronização com o Google Drive ---------- */
+.sync-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; max-width: 1600px; margin: 0 auto 12px; }
+.sync-estado { margin-right: auto; color: var(--muted); font-size: 13px; font-weight: 600; }
+.sync-estado.ok { color: var(--ok); }
+.sync-estado.aviso { color: #b45309; }
+.sync-estado.erro { color: var(--danger); }
+.sync-bar .btn { padding: 6px 12px; font-size: 13px; }
+
 /* ---------- Telas menores ---------- */
 @media (max-width: 760px) {
     .sidebar {

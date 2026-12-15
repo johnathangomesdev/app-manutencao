@@ -1,0 +1,13 @@
+"use strict";
+/* ============================================================
+   CONFIGURAÇÃO DO GOOGLE DRIVE  —  PREENCHER AQUI (único sítio)
+   Como obter cada valor: ver README.md ("Configurar o Google Cloud").
+   Nada disto é segredo: o CLIENT_ID e a API_KEY são públicos por natureza;
+   a API_KEY deve ser restrita ao domínio do GitHub Pages no Google Cloud.
+   Enquanto estiverem com "COLE_AQUI", a app funciona só com dados locais.
+   ============================================================ */
+const CONFIG_DRIVE = {
+    CLIENT_ID: "COLE_AQUI_O_CLIENT_ID.apps.googleusercontent.com",
+    API_KEY: "COLE_AQUI_A_API_KEY",           // necessária ao Google Picker
+    APP_ID: "COLE_AQUI_O_NUMERO_DO_PROJETO"   // número do projeto Cloud; necessário para o escopo drive.file
+};

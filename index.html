@@ -11,6 +11,9 @@
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
 <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+<!-- Google Drive: login (Identity Services) e seletor de ficheiros (Picker) -->
+<script src="https://accounts.google.com/gsi/client" async defer></script>
+<script src="https://apis.google.com/js/api.js" async defer></script>
 </head>
 
 <body>
@@ -42,18 +45,25 @@
             <span>Feito por Johnathan Elias</span>
             <span>GitHub</span>
         </a>
-        <small class="versao">v1.6.0</small>
+        <small class="versao">v1.7.0</small>
     </div>
 </nav>
 
 <main class="content">
+
+    <!-- SINCRONIZAÇÃO COM O GOOGLE DRIVE (escondida enquanto o config.js não estiver preenchido) -->
+    <div class="sync-bar" id="syncBar" hidden>
+        <span class="sync-estado" id="syncEstado" role="status" aria-live="polite"></span>
+        <button type="button" class="btn" id="btnSync">Entrar com Google</button>
+        <button type="button" class="btn" id="btnTrocar" hidden>Trocar ficheiro</button>
+    </div>
 
     <!-- DASHBOARD -->
     <section id="pg-dashboard" class="page" aria-labelledby="tituloDashboard">
         <header class="page-header">
             <h1 id="tituloDashboard">Dashboard de Manutenção</h1>
             <div class="header-actions">
-                <input id="ficheiroExcel" class="sr-only" type="file" accept=".xlsx,.xls">
+                <input id="ficheiroExcel" class="sr-only" type="file" accept=".xlsx,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel">
                 <label class="btn btn-primary" for="ficheiroExcel">Importar Excel</label>
                 <button type="button" class="btn" id="btnExportar">Exportar Excel</button>
             </div>
@@ -370,6 +380,8 @@
 <datalist id="listaEquipamentos"></datalist>
 <datalist id="listaSetores"></datalist>
 
+<script src="config.js"></script>
+<script src="sync.js"></script>
 <script src="script.js"></script>
 </body>
 </html>

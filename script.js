@@ -1,7 +1,8 @@
 "use strict";
 /* ============================================================
    Manutenção ACWIN
-   Os dados ficam no navegador (localStorage) e entram/saem por Excel.
+   Os dados ficam no navegador (localStorage), sincronizam com o dados_manutencao.xlsx
+   no Google Drive (sync.js) e também entram/saem por Excel (importar/exportar).
    As chaves e os nomes das colunas são os mesmos das versões anteriores,
    então o que já estava registrado continua funcionando.
    ============================================================ */
@@ -13,6 +14,7 @@ const CHAVE_DADOS_LOCAL = "dashboard_manutencao_dados";
 const CHAVE_ESTOQUE = "estoque_dados";
 const CHAVE_EQUIPAMENTOS = "equipamentos";
 const CHAVE_META = "meta_percentual";
+const CHAVE_APAGADOS = "sync_apagados";
 
 const SETORES_PADRAO = ["Corte", "Correr", "Cravação", "Vidro", "Expedição", "Logística", "Bites", "Manutenção", "Outros"];
 const MESES = ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"];
@@ -21,9 +23,12 @@ const AZUL = "#2563eb";
 const CORES = ["#2563eb", "#10b981", "#f59e0b", "#ef4444", "#8b5cf6", "#06b6d4", "#84cc16", "#94a3b8", "#ec4899", "#64748b"];
 const PAGINAS = ["dashboard", "manutencao", "estoque", "equipamentos"];
 
-let dados = [];          // manutenções (linhas do Excel)
-let estoque = [];        // { nome, serie, equipamento, local, quantidade }
-let equipamentos = [];   // { nome, setor }
+let dados = [];          // manutenções (linhas do Excel; colunas ID, AtualizadoEm, ApagadoEm incluídas)
+let estoque = [];        // { nome, serie, equipamento, local, quantidade, id, atualizadoEm, extra }
+let equipamentos = [];   // { nome, setor, ferramenta, id, atualizadoEm, extra }
+// Registros excluídos: seguem no Excel com ApagadoEm para o merge não os ressuscitar; a interface não os vê.
+let apagados = { manut: [], estoque: [], equip: [] };
+let outrasAbas = {};     // folhas do Excel que a app não usa, devolvidas intactas na gravação
 let charts = [];
 
 let abaManut = "pendentes";
@@ -246,9 +251,45 @@ function lerLista(chave) {
     }
 }
 
-const salvarDados = () => salvarLocal(CHAVE_DADOS_LOCAL, dados);
-const salvarEstoque = () => salvarLocal(CHAVE_ESTOQUE, estoque);
-const salvarEquipamentos = () => salvarLocal(CHAVE_EQUIPAMENTOS, equipamentos);
+// Grava no navegador e avisa o sync (que grava no Drive depois de ~2 s sem novas alterações).
+function persistir(chave, valor) {
+    const ok = salvarLocal(chave, valor);
+    salvarLocal(CHAVE_APAGADOS, apagados);
+    notificarAlteracao();
+    return ok;
+}
+const salvarDados = () => persistir(CHAVE_DADOS_LOCAL, dados);
+const salvarEstoque = () => persistir(CHAVE_ESTOQUE, estoque);
+const salvarEquipamentos = () => persistir(CHAVE_EQUIPAMENTOS, equipamentos);
+
+/* ---------- IDs e carimbos de edição (base do merge) ---------- */
+const agoraISO = () => new Date().toISOString();
+const novoId = () => crypto.randomUUID?.() || "id-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+
+// Registro antigo, sem ID: o ID sai do conteúdo, igual em qualquer dispositivo (senão cada um geraria o seu e duplicaria).
+function geradorIdLegado() {
+    const contagem = new Map();
+    return chave => {
+        let h = 5381;
+        for (const c of chave) h = ((h * 33) ^ c.charCodeAt(0)) >>> 0;
+        const n = (contagem.get(h) || 0) + 1;
+        contagem.set(h, n);
+        return `legado-${h.toString(36)}-${n}`;
+    };
+}
+const chaveManut = r => [timestamp(getDataCriacao(r) || getData(r)), getManutencao(r), getEquipamento(r)].join("|");
+const chaveItem = i => [i.nome, i.serie, i.equipamento, i.local].join("|");
+
+// Dados locais de versões anteriores não têm ID. Devolve true se algum foi preenchido.
+function garantirIds() {
+    let mudou = false;
+    const grupos = [[dados, "ID", chaveManut], [estoque, "id", chaveItem], [equipamentos, "id", e => e.nome]];
+    for (const [lista, campo, chave] of grupos) {
+        const gerar = geradorIdLegado();
+        lista.forEach(x => { if (!x[campo]) { x[campo] = gerar(String(chave(x))); mudou = true; } });
+    }
+    return mudou;
+}
 
 /* ============================================================
    AVISOS
@@ -588,13 +629,18 @@ function salvarManut(e) {
         estado
     };
 
-    if (editManut && dados.includes(editManut)) {
+    // Um sync pode ter trocado o objeto enquanto o formulário estava aberto: acha-se pelo ID.
+    const alvo = editManut && (dados.includes(editManut) ? editManut : dados.find(r => r.ID && r.ID === editManut.ID));
+    if (alvo) {
         // Data corrigida: o início/conclusão antigos deixariam o registro no dia errado.
-        if (!mesmaData) definirTodos(editManut, n => n.includes("inicio") || n.includes("conclusao"), "Hora de Início", "");
-        aplicarCampos(editManut, campos);
+        if (!mesmaData) definirTodos(alvo, n => n.includes("inicio") || n.includes("conclusao"), "Hora de Início", "");
+        aplicarCampos(alvo, campos);
+        alvo.AtualizadoEm = agoraISO();
         toast("Manutenção atualizada.");
     } else {
         dados.push({
+            "ID": novoId(),
+            "AtualizadoEm": agoraISO(),
             "Data de Criação": campos.criacao,
             [COL_PARAGEM]: campos.paragem,
             "Manutenção": campos.descricao,
@@ -619,7 +665,11 @@ function excluirManut() {
     const desc = getManutencao(selManut) || getEquipamento(selManut) || "esta manutenção";
     if (!confirm(`Excluir "${desc}"?\nEssa ação não pode ser desfeita.`)) return;
     const i = dados.indexOf(selManut);
-    if (i !== -1) dados.splice(i, 1);
+    if (i !== -1) {
+        dados.splice(i, 1);
+        selManut.ApagadoEm = selManut.AtualizadoEm = agoraISO();
+        apagados.manut.push(selManut);
+    }
     selManut = null;
     salvarDados();
     atualizarTudo();
@@ -664,6 +714,13 @@ function atualizarBotoesEstoque() {
     $("btnExcluirItem").disabled = !selItem;
 }
 
+// Posição do registro na lista; se um sync trocou o objeto com o formulário aberto, acha-se pelo ID.
+function acharIndice(lista, ref) {
+    if (!ref) return -1;
+    const i = lista.indexOf(ref);
+    return i !== -1 || !ref.id ? i : lista.findIndex(x => x.id === ref.id);
+}
+
 function abrirModalItem(item = null) {
     editItem = item;
     $("tituloModalItem").textContent = item ? "Editar item" : "Novo item";
@@ -685,14 +742,17 @@ function salvarItem(e) {
     if (!nome) return mostrarErroForm("erroItem", "Informe o nome do item.");
     if (qtdTexto === "" || !Number.isFinite(quantidade) || quantidade < 0) return mostrarErroForm("erroItem", "Informe uma quantidade válida (zero ou mais).");
 
+    const i = acharIndice(estoque, editItem);
     const novo = {
         nome,
         serie: $("itemSerie").value.trim(),
         equipamento: $("itemEquip").value.trim(),
         local: $("itemLocal").value.trim(),
-        quantidade
+        quantidade,
+        id: editItem?.id || novoId(),
+        atualizadoEm: agoraISO(),
+        extra: editItem?.extra || {}
     };
-    const i = editItem ? estoque.indexOf(editItem) : -1;
     if (i !== -1) { estoque[i] = novo; toast("Item atualizado."); }
     else { estoque.push(novo); toast("Item adicionado."); }
     editItem = null;
@@ -706,7 +766,7 @@ function excluirItem() {
     if (!selItem) return;
     if (!confirm(`Excluir o item "${selItem.nome}" do estoque?`)) return;
     const i = estoque.indexOf(selItem);
-    if (i !== -1) estoque.splice(i, 1);
+    if (i !== -1) apagados.estoque.push({ ...estoque.splice(i, 1)[0], apagadoEm: agoraISO(), atualizadoEm: agoraISO() });
     selItem = null;
     salvarEstoque();
     renderEstoque();
@@ -769,10 +829,10 @@ function salvarEquip(e) {
     const repetido = equipamentos.some(x => x !== editEquip && normalizarTexto(x.nome) === normalizarTexto(nome));
     if (repetido) return mostrarErroForm("erroEquip", "Já existe um equipamento com esse nome.");
 
-    const i = editEquip ? equipamentos.indexOf(editEquip) : -1;
-    const ferramenta = $("equipFerramenta").checked;
-    if (i !== -1) { equipamentos[i] = { nome, setor, ferramenta }; toast("Equipamento atualizado."); }
-    else { equipamentos.push({ nome, setor, ferramenta }); toast("Equipamento adicionado."); }
+    const i = acharIndice(equipamentos, editEquip);
+    const novo = { nome, setor, ferramenta: $("equipFerramenta").checked, id: editEquip?.id || novoId(), atualizadoEm: agoraISO(), extra: editEquip?.extra || {} };
+    if (i !== -1) { equipamentos[i] = novo; toast("Equipamento atualizado."); }
+    else { equipamentos.push(novo); toast("Equipamento adicionado."); }
     editEquip = null;
     selEquip = null;
     salvarEquipamentos();
@@ -784,7 +844,7 @@ function excluirEquip() {
     if (!selEquip) return;
     if (!confirm(`Excluir o equipamento "${selEquip.nome}"?\nAs manutenções já registradas não são apagadas.`)) return;
     const i = equipamentos.indexOf(selEquip);
-    if (i !== -1) equipamentos.splice(i, 1);
+    if (i !== -1) apagados.equip.push({ ...equipamentos.splice(i, 1)[0], apagadoEm: agoraISO(), atualizadoEm: agoraISO() });
     selEquip = null;
     salvarEquipamentos();
     atualizarListasAuxiliares();
@@ -1228,8 +1288,120 @@ function exigirXlsx() {
 
 function aoEscolherExcel(file) {
     if (!file) return;
-    if (dados.length && !confirm(`Importar vai substituir os ${dados.length} registros atuais pelos do arquivo "${file.name}".\nDeseja continuar?`)) return;
+    if (dados.length && !confirm(`Importar vai substituir os ${dados.length} registros atuais pelos do arquivo "${file.name}".\nDeseja continuar?`)) {
+        return toast("Importação cancelada.", "info");
+    }
     importarExcel(file);
+}
+
+const textoIso = v => v instanceof Date ? v.toISOString() : String(v ?? "").trim();
+
+// Lê qualquer .xlsx (Excel, LibreOffice, openpyxl…) e devolve os registros padronizados, com ID.
+// Lança erro se o ficheiro não for um .xlsx válido.
+function lerWorkbook(bytes) {
+    const wb = XLSX.read(bytes, { type: "array", cellDates: true });
+    const nomes = wb.SheetNames;
+    if (!nomes.length) throw new Error("o ficheiro não tem folhas");
+    const tem = (n, t) => normalizarTexto(n).includes(t);
+    const nomeManut0 = nomes.find(n => tem(n, "manutencao"));
+    const nomeEstoque = nomes.find(n => n !== nomeManut0 && tem(n, "estoque"));
+    const nomeEquip = nomes.find(n => n !== nomeManut0 && n !== nomeEstoque && tem(n, "equip"));
+    const nomeManut = nomeManut0 ?? nomes.find(n => n !== nomeEstoque && n !== nomeEquip);
+    const usadas = [nomeManut, nomeEstoque, nomeEquip];
+
+    // Ignora linhas em branco (comuns em ficheiros de outras ferramentas) e espaços nos cabeçalhos.
+    const folha = nome => !nome ? [] : XLSX.utils.sheet_to_json(wb.Sheets[nome], { defval: "" })
+        .map(r => Object.fromEntries(Object.entries(r).map(([k, v]) => [k.trim(), v])))
+        .filter(r => Object.values(r).some(v => String(v).trim() !== ""));
+    const extras = (obj, conhecidas) => Object.fromEntries(Object.entries(obj).filter(([k]) => !conhecidas.includes(k)));
+    let semId = 0;
+    const comId = (obj, campo, original, gerar, chave) => {
+        obj[campo] = String(original.ID ?? "").trim();
+        if (!obj[campo]) { obj[campo] = gerar(chave(obj)); semId++; }
+        return obj;
+    };
+    const separar = (lista, apagado) => [lista.filter(x => !apagado(x)), lista.filter(apagado)];
+
+    // Manutenções: mantém todas as colunas originais e padroniza as que a app usa.
+    const gerarM = geradorIdLegado();
+    const [vivosM, apagM] = separar(folha(nomeManut).map(original => {
+        const row = { ...original };
+        const r = {
+            ...row,
+            "Data de Criação": excelDateToJSDate(getDataCriacao(row) || getData(row)) || new Date(),
+            "Hora de Início": excelDateToJSDate(getHoraInicio(row)) || null,
+            "Hora de Conclusão": excelDateToJSDate(getHoraConclusao(row)) || excelDateToJSDate(getDataConclusao(row)) || "",
+            "Manutenção": String(getManutencao(row) || ""),
+            "Equipamento": String(getEquipamento(row) || ""),
+            "Setor": String(getSetor(row) || "").replace(/,+$/, "").trim(),
+            "Tipo de Manutenção": String(getTipo(row) || ""),
+            "Tipo de Falha": String(getFalha(row) || ""),
+            "Estado": String(getEstado(row) || "Pendente").trim(),
+            "AtualizadoEm": textoIso(original.AtualizadoEm),
+            "ApagadoEm": textoIso(original.ApagadoEm)
+        };
+        return comId(r, "ID", original, gerarM, chaveManut);
+    }), r => r.ApagadoEm);
+
+    const gerarE = geradorIdLegado();
+    const conhecidasE = ["Item", "Número Série", "Numero Série", "Número de Série", "Equipamento", "Local", "Quantidade", "ID", "AtualizadoEm", "ApagadoEm"];
+    const [vivosE, apagE] = separar(folha(nomeEstoque).map(item => {
+        const raw = item["Quantidade"];
+        const qtd = raw === "" || raw === null ? 0 : Number(raw);
+        const o = {
+            nome: String(item["Item"] || ""),
+            serie: String(item["Número Série"] || item["Numero Série"] || item["Número de Série"] || ""),
+            equipamento: String(item["Equipamento"] || ""),
+            local: String(item["Local"] || ""),
+            quantidade: Number.isFinite(qtd) && qtd >= 0 ? qtd : 0,
+            atualizadoEm: textoIso(item.AtualizadoEm),
+            apagadoEm: textoIso(item.ApagadoEm),
+            extra: extras(item, conhecidasE)
+        };
+        return comId(o, "id", item, gerarE, chaveItem);
+    }), x => x.apagadoEm);
+
+    const gerarQ = geradorIdLegado();
+    const conhecidasQ = ["nome", "Equipamento", "setor", "Setor", "Ferramenta", "ferramenta", "ID", "AtualizadoEm", "ApagadoEm"];
+    const [vivosQ, apagQ] = separar(folha(nomeEquip).map(eq => {
+        const nome = String(eq.nome || eq.Equipamento || "").trim();
+        const marca = eq.Ferramenta ?? eq.ferramenta;
+        // Arquivo antigo, sem a coluna: mantém a marca que já existia no app.
+        const ferramenta = marca === undefined
+            ? equipamentos.some(e => e.ferramenta && normalizarTexto(e.nome) === normalizarTexto(nome))
+            : /^(true|sim|1)$/i.test(String(marca).trim());
+        const o = {
+            nome, setor: String(eq.setor || eq.Setor || "").trim(), ferramenta,
+            atualizadoEm: textoIso(eq.AtualizadoEm), apagadoEm: textoIso(eq.ApagadoEm), extra: extras(eq, conhecidasQ)
+        };
+        return nome ? comId(o, "id", eq, gerarQ, e => e.nome) : null;
+    }).filter(Boolean), x => x.apagadoEm);
+
+    const outras = {};
+    nomes.filter(n => !usadas.includes(n)).forEach(n => {
+        outras[n] = XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, defval: "", raw: true });
+    });
+    return {
+        dados: vivosM, estoque: vivosE, equipamentos: vivosQ,
+        apagados: { manut: apagM, estoque: apagE, equip: apagQ },
+        outras, semId, temEstoque: !!nomeEstoque, temEquip: !!nomeEquip
+    };
+}
+
+// Troca os dados em memória e no navegador por um conjunto novo (importação ou download do Drive).
+function aplicarEstado(e) {
+    dados = e.dados;
+    estoque = e.estoque;
+    equipamentos = e.equipamentos;
+    apagados = e.apagados;
+    outrasAbas = e.outras || {};
+    normalizarHorariosExistentes();
+    selManut = selItem = selEquip = null;
+    salvarLocal(CHAVE_DADOS_LOCAL, dados);
+    salvarLocal(CHAVE_ESTOQUE, estoque);
+    salvarLocal(CHAVE_EQUIPAMENTOS, equipamentos);
+    salvarLocal(CHAVE_APAGADOS, apagados);
+    atualizarTudo();
 }
 
 function importarExcel(file, { silencioso = false } = {}) {
@@ -1239,64 +1411,27 @@ function importarExcel(file, { silencioso = false } = {}) {
     reader.onload = e => {
         try {
             const bytes = new Uint8Array(e.target.result);
-            const wb = XLSX.read(bytes, { type: "array", cellDates: true });
-            const abaManut = wb.SheetNames.find(n => normalizarTexto(n).includes("manutencao")) || wb.SheetNames[0];
-            const linhas = XLSX.utils.sheet_to_json(wb.Sheets[abaManut], { defval: "" });
-            if (!linhas.length) return toast("O Excel está vazio ou não tem registros de manutenção.", "erro");
-
-            // Mantém todas as colunas originais e padroniza as que o app usa.
-            const novosDados = linhas.map(original => {
-                const row = { ...original };
-                return {
-                    ...row,
-                    "Data de Criação": excelDateToJSDate(getDataCriacao(row) || getData(row)) || new Date(),
-                    "Hora de Início": excelDateToJSDate(getHoraInicio(row)) || null,
-                    "Hora de Conclusão": excelDateToJSDate(getHoraConclusao(row)) || excelDateToJSDate(getDataConclusao(row)) || "",
-                    "Manutenção": String(getManutencao(row) || ""),
-                    "Equipamento": String(getEquipamento(row) || ""),
-                    "Setor": String(getSetor(row) || "").replace(/,+$/, "").trim(),
-                    "Tipo de Manutenção": String(getTipo(row) || ""),
-                    "Tipo de Falha": String(getFalha(row) || ""),
-                    "Estado": String(getEstado(row) || "Pendente").trim()
-                };
+            const lido = lerWorkbook(bytes);
+            if (!lido.dados.length && !lido.apagados.manut.length && !lido.estoque.length && !lido.equipamentos.length) {
+                return toast("O Excel está vazio ou não tem registros de manutenção.", "erro");
+            }
+            if (!silencioso) {
+                // O que vem do arquivo vale: carimba como editado agora para vencer o merge com o Drive.
+                const agora = agoraISO();
+                [...lido.dados, ...lido.estoque, ...lido.equipamentos].forEach(x => { if ("ID" in x) x.AtualizadoEm = agora; else x.atualizadoEm = agora; });
+            }
+            aplicarEstado({
+                dados: lido.dados,
+                estoque: lido.temEstoque ? lido.estoque : estoque,
+                equipamentos: lido.temEquip ? lido.equipamentos : equipamentos,
+                apagados: {
+                    manut: lido.apagados.manut,
+                    estoque: lido.temEstoque ? lido.apagados.estoque : apagados.estoque,
+                    equip: lido.temEquip ? lido.apagados.equip : apagados.equip
+                },
+                outras: { ...outrasAbas, ...lido.outras }
             });
-
-            const abaEquip = wb.SheetNames.find(n => normalizarTexto(n).includes("equip"));
-            if (abaEquip) {
-                equipamentos = XLSX.utils.sheet_to_json(wb.Sheets[abaEquip], { defval: "" })
-                    .map(eq => {
-                        const nome = String(eq.nome || eq.Equipamento || "").trim();
-                        const marca = eq.Ferramenta ?? eq.ferramenta;
-                        // Arquivo antigo, sem a coluna: mantém a marca que já existia no app.
-                        const ferramenta = marca === undefined
-                            ? equipamentos.some(e => e.ferramenta && normalizarTexto(e.nome) === normalizarTexto(nome))
-                            : /^(true|sim|1)$/i.test(String(marca).trim());
-                        return { nome, setor: String(eq.setor || eq.Setor || "").trim(), ferramenta };
-                    })
-                    .filter(eq => eq.nome);
-            }
-            const abaEstoque = wb.SheetNames.find(n => normalizarTexto(n).includes("estoque"));
-            if (abaEstoque) {
-                estoque = XLSX.utils.sheet_to_json(wb.Sheets[abaEstoque], { defval: "" }).map(item => {
-                    const raw = item["Quantidade"];
-                    const qtd = raw === "" || raw === null ? 0 : Number(raw);
-                    return {
-                        nome: String(item["Item"] || ""),
-                        serie: String(item["Número Série"] || item["Numero Série"] || item["Número de Série"] || ""),
-                        equipamento: String(item["Equipamento"] || ""),
-                        local: String(item["Local"] || ""),
-                        quantidade: Number.isFinite(qtd) && qtd >= 0 ? qtd : 0
-                    };
-                });
-            }
-
-            dados = novosDados;
-            normalizarHorariosExistentes();
-            selManut = selItem = selEquip = null;
-            salvarDados();
-            salvarEquipamentos();
-            salvarEstoque();
-            atualizarTudo();
+            if (!silencioso) notificarAlteracao();
 
             // Cópia do arquivo para recuperar os dados se o navegador perder a lista.
             try {
@@ -1306,14 +1441,15 @@ function importarExcel(file, { silencioso = false } = {}) {
             } catch (erroCopia) {
                 console.warn("Não foi possível guardar a cópia do Excel:", erroCopia);
             }
-            if (!silencioso) toast(`Importação concluída: ${dados.length} manutenções.`);
+            if (!silencioso) toast(`Importação concluída: ${dados.length} manutenções, ${estoque.length} itens de estoque, ${equipamentos.length} equipamentos.`);
         } catch (erro) {
             console.error("Erro ao importar Excel:", erro);
-            toast("Falha na importação. Os dados anteriores foram mantidos.", "erro");
+            toast(`Falha na importação: ${erro.message}. Os dados anteriores foram mantidos.`, "erro");
         }
     };
     reader.readAsArrayBuffer(file);
 }
+
 
 function carregarUltimoExcel() {
     const base64 = localStorage.getItem(CHAVE_ULTIMO_EXCEL);
@@ -1328,13 +1464,14 @@ function carregarUltimoExcel() {
     }
 }
 
-function exportarExcel() {
-    if (!exigirXlsx()) return;
+// Monta o ficheiro completo: registros vivos + apagados (ApagadoEm), colunas extra e folhas extra.
+// Serve para exportar e para gravar no Drive.
+function construirWorkbook() {
     const wb = XLSX.utils.book_new();
     const ehData = col => /(data|hora|inicio|conclusao|fim)/.test(normalizarTexto(col));
+    const todas = [...dados, ...apagados.manut];
 
-    // Colunas na ordem do formulário. Início/conclusão antigos saem: o tempo de paragem os substitui.
-    // Outras colunas trazidas do Excel original são mantidas no fim.
+    // Colunas na ordem do formulário; as outras colunas do Excel original ficam no fim.
     const campos = {
         "Data de Criação": r => excelDateToJSDate(getDataCriacao(r) || getData(r)) || "",
         "Manutenção": r => getManutencao(r) || "",
@@ -1344,14 +1481,20 @@ function exportarExcel() {
         "Tipo de Falha": r => getFalha(r) || "",
         "Frequencia": r => getFrequencia(r) || "",
         "Estado": r => getEstado(r) || "Pendente",
-        [COL_PARAGEM]: r => duracaoMin(r) ?? ""
+        [COL_PARAGEM]: r => duracaoMin(r) ?? "",
+        "ID": r => r.ID ?? "",
+        "AtualizadoEm": r => r.AtualizadoEm ?? "",
+        "ApagadoEm": r => r.ApagadoEm ?? ""
     };
+    // Início/conclusão antigos foram substituídos pelo tempo de paragem: só saem se estiverem vazios em todas as linhas.
     const antigas = /inicio|conclusao|hora final|fim defeito|^(hora )?fim$/;
-    const linhas = dados.map(row => {
+    const usadas = new Set();
+    todas.forEach(r => { for (const [c, v] of Object.entries(r)) if (String(v ?? "").trim() !== "") usadas.add(c); });
+    const linhas = todas.map(row => {
         const copia = {};
         for (const [col, valor] of Object.entries(campos)) copia[col] = valor(row);
         for (const [col, valor] of Object.entries(row)) {
-            if (col in copia || antigas.test(normalizarTexto(col))) continue;
+            if (col in copia || (antigas.test(normalizarTexto(col)) && !usadas.has(col))) continue;
             copia[col] = (ehData(col) && excelDateToJSDate(valor)) || valor;
         }
         return copia;
@@ -1369,14 +1512,36 @@ function exportarExcel() {
         }
     }
     XLSX.utils.book_append_sheet(wb, ws1, "Manutenção");
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(estoque.map(i => ({
-        "Item": i.nome, "Número Série": i.serie, "Equipamento": i.equipamento, "Local": i.local, "Quantidade": i.quantidade
-    }))), "Estoque");
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(equipamentos.map(e => ({
-        "Equipamento": e.nome, "Setor": e.setor, "Ferramenta": e.ferramenta ? "Sim" : "Não"
-    })), { header: ["Equipamento", "Setor", "Ferramenta"] }), "Equipamentos");
-    XLSX.writeFile(wb, "dados_manutencao.xlsx");
-    toast("Excel exportado.");
+
+    const cabEstoque = ["Item", "Número Série", "Equipamento", "Local", "Quantidade", "ID", "AtualizadoEm", "ApagadoEm"];
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet([...estoque, ...apagados.estoque].map(i => ({
+        "Item": i.nome, "Número Série": i.serie, "Equipamento": i.equipamento, "Local": i.local, "Quantidade": i.quantidade,
+        "ID": i.id ?? "", "AtualizadoEm": i.atualizadoEm ?? "", "ApagadoEm": i.apagadoEm ?? "", ...i.extra
+    })), { header: cabEstoque }), "Estoque");
+
+    const cabEquip = ["Equipamento", "Setor", "Ferramenta", "ID", "AtualizadoEm", "ApagadoEm"];
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet([...equipamentos, ...apagados.equip].map(e => ({
+        "Equipamento": e.nome, "Setor": e.setor, "Ferramenta": e.ferramenta ? "Sim" : "Não",
+        "ID": e.id ?? "", "AtualizadoEm": e.atualizadoEm ?? "", "ApagadoEm": e.apagadoEm ?? "", ...e.extra
+    })), { header: cabEquip }), "Equipamentos");
+
+    for (const [nome, aoa] of Object.entries(outrasAbas)) {
+        XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(aoa, { cellDates: true }), nome);
+    }
+    return wb;
+}
+
+const bytesXlsx = () => XLSX.write(construirWorkbook(), { bookType: "xlsx", type: "array", cellDates: true });
+
+function exportarExcel() {
+    if (!exigirXlsx()) return;
+    try {
+        XLSX.writeFile(construirWorkbook(), "dados_manutencao.xlsx", { cellDates: true });
+        toast("Excel exportado.");
+    } catch (erro) {
+        console.error("Erro ao exportar Excel:", erro);
+        toast(`Falha ao exportar: ${erro.message}`, "erro");
+    }
 }
 
 /* ============================================================
@@ -1454,6 +1619,17 @@ function iniciar() {
     }
     estoque = lerLista(CHAVE_ESTOQUE) || [];
     equipamentos = lerLista(CHAVE_EQUIPAMENTOS) || [];
+    try {
+        const a = JSON.parse(localStorage.getItem(CHAVE_APAGADOS));
+        if (a && Array.isArray(a.manut) && Array.isArray(a.estoque) && Array.isArray(a.equip)) apagados = a;
+    } catch { /* sem apagados guardados */ }
+    // Dados de versões antigas ganham ID; ficam pendentes para entrar no Drive na primeira gravação.
+    if (garantirIds()) {
+        salvarLocal(CHAVE_DADOS_LOCAL, dados);
+        salvarLocal(CHAVE_ESTOQUE, estoque);
+        salvarLocal(CHAVE_EQUIPAMENTOS, equipamentos);
+        notificarAlteracao();
+    }
     const meta = localStorage.getItem(CHAVE_META);
     if (meta !== null) $("percentualMeta").value = meta;
 
@@ -1463,6 +1639,8 @@ function iniciar() {
 
     // Sem lista salva, mas com a cópia do último Excel: recupera a partir dela.
     if (!salvos) carregarUltimoExcel();
+
+    iniciarSync();
 }
 
 iniciar();
