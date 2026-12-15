@@ -7,7 +7,7 @@
    Enquanto estiverem com "COLE_AQUI", a app funciona só com dados locais.
    ============================================================ */
 const CONFIG_DRIVE = {
-    CLIENT_ID: "COLE_AQUI_O_CLIENT_ID.apps.googleusercontent.com",
-    API_KEY: "COLE_AQUI_A_API_KEY",           // necessária ao Google Picker
-    APP_ID: "COLE_AQUI_O_NUMERO_DO_PROJETO"   // número do projeto Cloud; necessário para o escopo drive.file
+    CLIENT_ID: "398165116760-qt5lf8hqiekdanj9c1scbp2s9kp3trv1.apps.googleusercontent.com",
+    API_KEY: "AIzaSyC1KWumrZxmXPD_v-dWA2-4jyWphckT450",   // necessária ao Google Picker
+    APP_ID: "398165116760"                                // número do projeto Cloud; necessário para o escopo drive.file
 };
