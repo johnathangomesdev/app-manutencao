@@ -9,5 +9,8 @@
 const CONFIG_DRIVE = {
     CLIENT_ID: "398165116760-qt5lf8hqiekdanj9c1scbp2s9kp3trv1.apps.googleusercontent.com",
     API_KEY: "AIzaSyC1KWumrZxmXPD_v-dWA2-4jyWphckT450",   // necessária ao Google Picker
-    APP_ID: "398165116760"                                // número do projeto Cloud; necessário para o escopo drive.file
+    // ID do dados_manutencao.xlsx partilhado: é o trecho entre /d/ e /view no link do ficheiro no Drive.
+    // Preenchido, o Picker mostra só esse ficheiro e a app deixa de oferecer "Trocar ficheiro".
+    FILE_ID: "1riujfPVzA4ygrba_tlbWNoqusuWcCgWC",
+    APP_ID: "398165116760"                              // número do projeto Cloud; necessário para o escopo drive.file
 };

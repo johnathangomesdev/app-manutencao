@@ -22,7 +22,7 @@ let tokenAcesso = null, tokenExpira = 0, tokenCliente = null, pedidoToken = null
 let versaoCarregada = null;
 let emSync = false, repetir = false, mudancas = 0, timerSync = null, timerRetentativa = null;
 
-const driveConfigurado = () => Object.values(CONFIG_DRIVE).every(v => v && !/^COLE_AQUI/.test(v));
+const driveConfigurado = () => ["CLIENT_ID", "API_KEY", "APP_ID"].every(k => CONFIG_DRIVE[k] && !/^COLE_AQUI/.test(CONFIG_DRIVE[k]));
 const idFicheiro = () => localStorage.getItem(CHAVE_FILEID);
 const temPendente = () => localStorage.getItem(CHAVE_PENDENTE) === "1";
 const tokenValido = () => !!tokenAcesso && Date.now() < tokenExpira;
@@ -50,7 +50,7 @@ function mostrarEstado(texto, tipo = "") {
 
 function atualizarBotoesSync() {
     $("btnSync").textContent = !tokenValido() ? "Entrar com Google" : !idFicheiro() ? "Escolher ficheiro no Drive" : "Sincronizar agora";
-    $("btnTrocar").hidden = !idFicheiro();
+    $("btnTrocar").hidden = !idFicheiro() || !!CONFIG_DRIVE.FILE_ID;
 }
 
 function tratarErroSync(e) {
@@ -215,9 +215,10 @@ async function escolherFicheiro() {
     await aguardar(() => window.gapi);
     await new Promise(ok => gapi.load("picker", ok));
     const vista = () => new google.picker.DocsView(google.picker.ViewId.DOCS).setMimeTypes(MIME_XLSX).setIncludeFolders(true);
+    const fixo = CONFIG_DRIVE.FILE_ID;
     new google.picker.PickerBuilder()
-        .addView(vista())
-        .addView(vista().setOwnedByMe(false))   // partilhados comigo
+        .addView(fixo ? vista().setFileIds(fixo) : vista())            // ficheiro fixo: só ele aparece
+        .addView(fixo ? vista().setFileIds(fixo).setOwnedByMe(false) : vista().setOwnedByMe(false))   // partilhados comigo
         .setOAuthToken(t)
         .setDeveloperKey(CONFIG_DRIVE.API_KEY)
         .setAppId(CONFIG_DRIVE.APP_ID)
@@ -232,6 +233,7 @@ function aoEscolherFicheiro(r) {
     if (r.action !== google.picker.Action.PICKED) return;
     const doc = r.docs[0];
     if (!/\.xlsx$/i.test(doc.name)) return toast("Escolha um ficheiro .xlsx (o dados_manutencao.xlsx).", "erro");
+    if (CONFIG_DRIVE.FILE_ID && doc.id !== CONFIG_DRIVE.FILE_ID) return toast("Esse não é o ficheiro partilhado da ACWIN.", "erro");
     localStorage.setItem(CHAVE_FILEID, doc.id);
     versaoCarregada = null;
     // Dados locais já existentes entram por merge, em vez de serem substituídos pelos do Drive.
@@ -253,6 +255,8 @@ async function aoClicarSync() {
 
 function iniciarSync() {
     if (!driveConfigurado()) return;   // sem configuração a barra fica escondida e a app usa só dados locais
+    // Ficheiro fixo na config: uma escolha antiga (outro ficheiro) deixa de valer.
+    if (CONFIG_DRIVE.FILE_ID && idFicheiro() !== CONFIG_DRIVE.FILE_ID) localStorage.removeItem(CHAVE_FILEID);
     $("syncBar").hidden = false;
     $("btnSync").addEventListener("click", aoClicarSync);
     $("btnTrocar").addEventListener("click", () => escolherFicheiro().catch(tratarErroSync));
