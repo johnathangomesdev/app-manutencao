@@ -2,15 +2,15 @@
 /* ============================================================
    Sincronização com o Google Drive (sem servidor)
    - Login: Google Identity Services, escopo drive.file (só vê o ficheiro que o utilizador escolher).
-   - O ficheiro dados_manutencao.xlsx é lido/gravado diretamente no Drive.
+   - Os dados ficam numa Google Sheet (3 folhas), lida/gravada pela Sheets API.
    - Conflitos: se o ficheiro mudou no Drive, baixa-se a versão nova e faz-se merge por ID/AtualizadoEm.
    Carregado ANTES de script.js: só usa as variáveis dele dentro de funções, nunca ao carregar.
    ============================================================ */
 
 const ESCOPO_DRIVE = "https://www.googleapis.com/auth/drive.file";
-const MIME_XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+const MIME_SHEET = "application/vnd.google-apps.spreadsheet";
 const URL_FICHEIROS = "https://www.googleapis.com/drive/v3/files/";
-const URL_UPLOAD = "https://www.googleapis.com/upload/drive/v3/files/";
+const URL_SHEETS = "https://sheets.googleapis.com/v4/spreadsheets/";
 const CHAVE_FILEID = "drive_file_id";
 const CHAVE_PENDENTE = "sync_pendente";
 const CHAVE_SESSAO = "drive_sessao";   // "1" depois de o utilizador já ter autorizado neste browser
@@ -128,32 +128,70 @@ async function chamarDrive(url, opcoes = {}, jaRenovou = false) {
     return r;
 }
 
-const versaoDe = m => `${m.modifiedTime}|${m.headRevisionId || ""}`;
-
+// Versão = modifiedTime: muda a cada gravação, da app ou de quem edita a folha no Google Sheets.
 async function metaDrive(id) {
-    const m = await (await chamarDrive(`${URL_FICHEIROS}${id}?fields=modifiedTime,headRevisionId,trashed`)).json();
+    const m = await (await chamarDrive(`${URL_FICHEIROS}${id}?fields=modifiedTime,trashed,mimeType`)).json();
     if (m.trashed) throw new ErroHttp(404, "O ficheiro está no lixo do Drive.");
-    return { versao: versaoDe(m) };
+    if (m.mimeType !== MIME_SHEET) throw new ErroHttp(400, "o ficheiro não é uma Google Sheet (use Ficheiro › Guardar como Google Sheets)");
+    return { versao: m.modifiedTime };
 }
 
-async function baixarDrive(id) {
-    return new Uint8Array(await (await chamarDrive(`${URL_FICHEIROS}${id}?alt=media`)).arrayBuffer());
+/* ---------- Google Sheets API ---------- */
+const aspas = t => `'${t.replace(/'/g, "''")}'`;
+const letraColuna = n => { let s = ""; for (; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + (n - 1) % 26) + s; return s; };
+const ENVIO_JSON = corpo => ({ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(corpo) });
+
+async function estruturaSheets(id) {
+    const j = await (await chamarDrive(`${URL_SHEETS}${id}?fields=sheets.properties(sheetId,title,gridProperties(rowCount,columnCount))`)).json();
+    return j.sheets.map(s => ({ id: s.properties.sheetId, titulo: s.properties.title, linhas: s.properties.gridProperties.rowCount, colunas: s.properties.gridProperties.columnCount }));
 }
 
-// Atualiza só o conteúdo: nome e permissões do ficheiro ficam como estão.
-async function enviarDrive(id, bytes) {
-    const limite = `acwin${Date.now()}`;
-    const corpo = new Blob([
-        `--${limite}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{}\r\n--${limite}\r\nContent-Type: ${MIME_XLSX}\r\n\r\n`,
-        bytes,
-        `\r\n--${limite}--`
-    ]);
-    const r = await chamarDrive(`${URL_UPLOAD}${id}?uploadType=multipart&fields=modifiedTime,headRevisionId`, {
-        method: "PATCH",
-        headers: { "Content-Type": `multipart/related; boundary=${limite}` },
-        body: corpo
-    });
-    return versaoDe(await r.json());
+// Lê todas as folhas e devolve um workbook em memória, para o mesmo parser do Excel (lerPlanilha).
+async function baixarSheets(id) {
+    const abas = await estruturaSheets(id);
+    const wb = XLSX.utils.book_new();
+    const q = abas.map(a => "ranges=" + encodeURIComponent(aspas(a.titulo))).join("&");
+    const j = await (await chamarDrive(`${URL_SHEETS}${id}/values:batchGet?${q}&valueRenderOption=UNFORMATTED_VALUE&dateTimeRenderOption=SERIAL_NUMBER`)).json();
+    abas.forEach((a, i) => XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(j.valueRanges[i].values || []), a.titulo));
+    return wb;
+}
+
+// Grava as 3 folhas. Ordem pensada para nunca deixar a folha vazia se a rede falhar a meio:
+// 1) escreve os valores novos por cima, 2) só depois limpa as linhas que sobraram, 3) formata as datas.
+// Outras folhas do ficheiro não são tocadas.
+async function enviarSheets(id) {
+    const wb = construirWorkbook();   // síncrono: fotografa o estado já aplicado
+    const padrao = { manut: "Manutenção", estoque: "Estoque", equip: "Equipamentos" };
+    let abas = await estruturaSheets(id);
+    let alvo = localizarAbas(abas.map(a => a.titulo));
+    const faltam = Object.keys(padrao).filter(k => !alvo[k]);
+    if (faltam.length) {
+        await chamarDrive(`${URL_SHEETS}${id}:batchUpdate`, ENVIO_JSON({ requests: faltam.map(k => ({ addSheet: { properties: { title: padrao[k] } } })) }));
+        abas = await estruturaSheets(id);
+        alvo = localizarAbas(abas.map(a => a.titulo));
+    }
+    const dadosEnvio = [], limpar = [], formatos = [];
+    for (const k of Object.keys(padrao)) {
+        const aba = abas.find(a => a.titulo === alvo[k]);
+        const aoa = XLSX.utils.sheet_to_json(wb.Sheets[padrao[k]], { header: 1, defval: "", raw: true });
+        const n = aoa.length, m = Math.max(1, ...aoa.map(r => r.length));
+        dadosEnvio.push({ range: `${aspas(aba.titulo)}!A1`, values: aoa });
+        // shortcut: só limpa linhas a mais; se uma coluna deixar de existir, sobra lixo nela (não acontece: colunas extra são preservadas).
+        if (aba.linhas > n) limpar.push(`${aspas(aba.titulo)}!A${n + 1}:${letraColuna(Math.max(aba.colunas, m))}${aba.linhas}`);
+        // Datas vão como número de série (RAW); o formato dd/mm/aaaa é aplicado à coluna.
+        if (n > 1) aoa[0].forEach((cab, c) => {
+            if (!/(data|hora|inicio|conclusao|fim)/.test(normalizarTexto(cab))) return;
+            formatos.push({ repeatCell: {
+                range: { sheetId: aba.id, startRowIndex: 1, endRowIndex: n, startColumnIndex: c, endColumnIndex: c + 1 },
+                cell: { userEnteredFormat: { numberFormat: { type: "DATE", pattern: "dd/mm/yyyy" } } },
+                fields: "userEnteredFormat.numberFormat"
+            } });
+        });
+    }
+    await chamarDrive(`${URL_SHEETS}${id}/values:batchUpdate`, ENVIO_JSON({ valueInputOption: "RAW", data: dadosEnvio }));
+    if (limpar.length) await chamarDrive(`${URL_SHEETS}${id}/values:batchClear`, ENVIO_JSON({ ranges: limpar }));
+    if (formatos.length) await chamarDrive(`${URL_SHEETS}${id}:batchUpdate`, ENVIO_JSON({ requests: formatos }));
+    return (await metaDrive(id)).versao;
 }
 
 /* ---------- Merge ---------- */
@@ -196,12 +234,12 @@ async function sincronizar() {
         let versao = (await metaDrive(id)).versao;
         let pendente = temPendente();
         if (versao !== versaoCarregada) {
-            const remoto = lerWorkbook(await baixarDrive(id));
+            const remoto = lerPlanilha(await baixarSheets(id));
             // Relido depois do download: uma edição feita enquanto baixava não pode ser descartada.
             pendente = temPendente() || remoto.semId > 0;   // IDs em falta são gravados já na 1.ª vez
             aplicarEstado(pendente ? mesclar(remoto) : remoto);
         }
-        if (pendente) versao = await enviarDrive(id, bytesXlsx());   // bytesXlsx() lê o estado já aplicado, sem await no meio
+        if (pendente) versao = await enviarSheets(id);   // enviarSheets() fotografa o estado já aplicado, sem await no meio
         versaoCarregada = versao;
         if (mudancas === mudancasNoInicio) localStorage.removeItem(CHAVE_PENDENTE);
         else repetir = true;   // houve edição durante o envio: vai de novo
@@ -240,7 +278,7 @@ async function escolherFicheiro() {
     const t = await obterToken();
     await aguardar(() => window.gapi);
     await new Promise(ok => gapi.load("picker", ok));
-    const vista = () => new google.picker.DocsView(google.picker.ViewId.DOCS).setMimeTypes(MIME_XLSX).setIncludeFolders(true);
+    const vista = () => new google.picker.DocsView(google.picker.ViewId.DOCS).setMimeTypes(MIME_SHEET).setIncludeFolders(true);
     const fixo = CONFIG_DRIVE.FILE_ID;
     new google.picker.PickerBuilder()
         .addView(fixo ? vista().setFileIds(fixo) : vista())            // ficheiro fixo: só ele aparece
@@ -248,7 +286,7 @@ async function escolherFicheiro() {
         .setOAuthToken(t)
         .setDeveloperKey(CONFIG_DRIVE.API_KEY)
         .setAppId(CONFIG_DRIVE.APP_ID)
-        .setTitle("Escolha o dados_manutencao.xlsx")
+        .setTitle("Escolha a folha dados_manutencao")
         .setLocale("pt-BR")
         .setCallback(aoEscolherFicheiro)
         .build()
@@ -258,7 +296,7 @@ async function escolherFicheiro() {
 function aoEscolherFicheiro(r) {
     if (r.action !== google.picker.Action.PICKED) return;
     const doc = r.docs[0];
-    if (!/\.xlsx$/i.test(doc.name)) return toast("Escolha um ficheiro .xlsx (o dados_manutencao.xlsx).", "erro");
+    if (doc.mimeType !== MIME_SHEET) return toast("Escolha a Google Sheet dos dados (não um .xlsx).", "erro");
     if (CONFIG_DRIVE.FILE_ID && doc.id !== CONFIG_DRIVE.FILE_ID) return toast("Esse não é o ficheiro partilhado da ACWIN.", "erro");
     localStorage.setItem(CHAVE_FILEID, doc.id);
     versaoCarregada = null;

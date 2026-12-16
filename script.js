@@ -1296,19 +1296,26 @@ function aoEscolherExcel(file) {
     importarExcel(file);
 }
 
-const textoIso = v => v instanceof Date ? v.toISOString() : String(v ?? "").trim();
+// Se alguém reescrever a célula no Sheets, a data ISO pode virar número de série: converte de volta.
+const textoIso = v => v instanceof Date ? v.toISOString() : typeof v === "number" ? (excelDateToJSDate(v)?.toISOString() ?? "") : String(v ?? "").trim();
 
-// Lê qualquer .xlsx (Excel, LibreOffice, openpyxl…) e devolve os registros padronizados, com ID.
-// Lança erro se o ficheiro não for um .xlsx válido.
-function lerWorkbook(bytes) {
-    const wb = XLSX.read(bytes, { type: "array", cellDates: true });
+// Qual folha é qual, pelo nome (sem acentos). Sem folha "Manutenção", vale a primeira que sobrar.
+function localizarAbas(nomes) {
+    const tem = (n, t) => normalizarTexto(n).includes(t);
+    const manut0 = nomes.find(n => tem(n, "manutencao"));
+    const estoque = nomes.find(n => n !== manut0 && tem(n, "estoque"));
+    const equip = nomes.find(n => n !== manut0 && n !== estoque && tem(n, "equip"));
+    return { manut: manut0 ?? nomes.find(n => n !== estoque && n !== equip), estoque, equip };
+}
+
+// Lê qualquer .xlsx (Excel, LibreOffice, openpyxl…). Lança erro se o ficheiro não for um .xlsx válido.
+const lerWorkbook = bytes => lerPlanilha(XLSX.read(bytes, { type: "array", cellDates: true }));
+
+// Recebe um workbook (de um .xlsx ou montado a partir do Google Sheets) e devolve os registros padronizados, com ID.
+function lerPlanilha(wb) {
     const nomes = wb.SheetNames;
     if (!nomes.length) throw new Error("o ficheiro não tem folhas");
-    const tem = (n, t) => normalizarTexto(n).includes(t);
-    const nomeManut0 = nomes.find(n => tem(n, "manutencao"));
-    const nomeEstoque = nomes.find(n => n !== nomeManut0 && tem(n, "estoque"));
-    const nomeEquip = nomes.find(n => n !== nomeManut0 && n !== nomeEstoque && tem(n, "equip"));
-    const nomeManut = nomeManut0 ?? nomes.find(n => n !== nomeEstoque && n !== nomeEquip);
+    const { manut: nomeManut, estoque: nomeEstoque, equip: nomeEquip } = localizarAbas(nomes);
     const usadas = [nomeManut, nomeEstoque, nomeEquip];
 
     // Ignora linhas em branco (comuns em ficheiros de outras ferramentas) e espaços nos cabeçalhos.
