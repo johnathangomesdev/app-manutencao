@@ -1288,14 +1288,6 @@ function exigirXlsx() {
     return false;
 }
 
-function aoEscolherExcel(file) {
-    if (!file) return;
-    if (dados.length && !confirm(`Importar vai substituir os ${dados.length} registros atuais pelos do arquivo "${file.name}".\nDeseja continuar?`)) {
-        return toast("Importação cancelada.", "info");
-    }
-    importarExcel(file);
-}
-
 // Se alguém reescrever a célula no Sheets, a data ISO pode virar número de série: converte de volta.
 const textoIso = v => v instanceof Date ? v.toISOString() : typeof v === "number" ? (excelDateToJSDate(v)?.toISOString() ?? "") : String(v ?? "").trim();
 
@@ -1577,7 +1569,6 @@ function ligarEventos() {
         localStorage.setItem(CHAVE_META, $("percentualMeta").value);
         aplicarFiltrosDashboard();
     });
-    $("ficheiroExcel").addEventListener("change", e => { aoEscolherExcel(e.target.files[0]); e.target.value = ""; });
     $("btnExportar").addEventListener("click", exportarExcel);
 
     // Manutenções

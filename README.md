@@ -1,7 +1,7 @@
 # Manutenção ACWIN
 
 App estática (HTML + JS, sem servidor) para gerir manutenções, estoque e equipamentos.
-A base de dados é **uma única Google Sheet (3 folhas)**, guardada no Google Drive e partilhada por todos. O Importar/Exportar Excel (`.xlsx`) continua como backup.
+A base de dados é **uma única Google Sheet (3 folhas)**, guardada no Google Drive e partilhada por todos. O **Exportar Excel** (`.xlsx`) continua como backup; a importação foi retirada.
 
 ## Como funciona
 
@@ -11,7 +11,7 @@ A base de dados é **uma única Google Sheet (3 folhas)**, guardada no Google Dr
 - Se o ficheiro mudou no Drive entretanto, a app descarrega a versão nova e faz **merge** antes de gravar, em vez de a sobrescrever.
 - Sem ligação ou sem sessão Google a app continua a funcionar com os dados locais (localStorage), marca as alterações como pendentes e sincroniza quando puder.
 - A app **nunca partilha o ficheiro nem altera permissões**. Quem tem acesso é gerido por si no Drive.
-- **Importar Excel / Exportar Excel** continuam disponíveis como alternativa/backup. A importação aceita qualquer `.xlsx` válido (Excel, LibreOffice, openpyxl…) e mostra sempre uma mensagem de sucesso ou de erro.
+- **Exportar Excel** gera o `dados_manutencao.xlsx` como backup. A importação por Excel foi retirada da interface (o código `importarExcel` fica só para recuperar a última cópia local).
 
 ### Colunas de controlo (criadas automaticamente nas 3 folhas)
 
@@ -54,7 +54,6 @@ Enquanto o `config.js` tiver `COLE_AQUI`, a barra do Drive fica escondida e a ap
 Notas:
 - O token Google dura cerca de 1 hora e não há *refresh token* no navegador. A app tenta renová-lo sem popup; se o Google exigir interação, aparece "Entre com Google para sincronizar" (as alterações ficam guardadas localmente).
 - Para ver alterações de outras pessoas basta voltar à aba ou recarregar a página.
-- **Importar Excel** conta como edição local de todos os registos do ficheiro: com o Drive ligado, o conteúdo importado prevalece sobre as versões do Drive com os mesmos IDs, mas registos que só existem no Drive não são apagados.
 - Se dois dispositivos gravarem quase ao mesmo tempo, a Sheets API não oferece gravação condicional: a verificação de versão antes de gravar reduz o risco a uma janela de alguns segundos.
 
 ## Desenvolvimento
